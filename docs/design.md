@@ -4,17 +4,17 @@
 
 ## The parts
 
-| Part | Where it lives | Job |
-|---|---|---|
-| Firing core | `klipper-kiln` | States, ramps, holds, faults, mid-firing changes. Plain Python, no Klipper, no clock |
-| Klipper layer | `klipper-kiln` | Thermocouple, heater target, contactor, commands |
-| Records | `klipper-kiln` | One file per firing |
-| Panel | `klipper-kiln` | LCD, knob, front button, buzzer, LEDs |
-| Web page | `klipper-kiln` | Now, Programs, Logbook. Plain files beside Mainsail |
-| Simulator and tests | `klipper-kiln` | The real module against a simulated kiln |
-| Host | `rpi-nixos` | OS, services, network, secrets, deployment. Pins one commit of `klipper-kiln` |
+| Part | Job |
+|---|---|
+| Firing core | States, ramps, holds, faults, mid-firing changes. Plain Python, no Klipper, no clock |
+| Klipper layer | Thermocouple, heater target, contactor, commands |
+| Records | One file per firing |
+| Panel | LCD, knob, front button, buzzer, LEDs |
+| Web page | Now, Programs, Logbook. Plain files beside Mainsail |
+| Simulator and tests | The real module against a simulated kiln |
+| Host | NixOS: OS, services, network, secrets, deployment |
 
-Klipper v0.13.0, Moonraker and Mainsail are pinned and unmodified. Our module is added when the system is built.
+Klipper v0.13.0, Moonraker and Mainsail are pinned and unmodified. Our module is added when the system is built. Everything, including the host, lives in this repo.
 
 ## How a firing behaves
 
@@ -50,11 +50,13 @@ Each firing is a numbered, append-only text file: a sample every 10 s, every eve
 
 ## Host
 
-A kiln host in `rpi-nixos`, which already runs a Zero 2 W. The kiln is always on WiFi, but not always at home, so it joins NetBird as its own peer, following the pattern of the GLKVM appliance in home-lab. It differs from the other Pis in four ways:
+A NixOS host defined by a flake in this repo, separate from the `rpi-nixos` fleet for now. The software and the host change in one PR, and the kiln has its own secrets and update pace. The cost is a second copy of some Zero 2 W fixes that `rpi-nixos` already worked out. Copy only what the kiln needs, note the commit it came from, and keep the kiln role a self-contained module so it can move into the fleet later.
 
-- **WiFi recovery must not reboot the Pi while heat is on.** The shared module reboots after ten failed gateway checks. Its driver reset is harmless, because the boards are on USB. Check that the router at the kiln answers pings, or the module will treat a working network as broken.
+The kiln is always on WiFi, but not always at home, so it joins NetBird as its own peer, following the pattern of the GLKVM appliance in home-lab. It differs from the fleet's Pis in four ways:
+
+- **WiFi recovery must not reboot the Pi while heat is on.** The fleet's module reboots after ten failed gateway checks. Its driver reset is harmless, because the boards are on USB. Check that the router at the kiln answers pings, or the module will treat a working network as broken.
 - **NetBird,** with a one-off setup key and its own group.
-- **Its own secrets key,** because the fleet shares one and this Pi leaves the house.
+- **Its own secrets key,** because this Pi leaves the house.
 - **Metrics and log shipping only after measuring memory** with Klipper, Moonraker and NetBird running.
 
 Known WiFi networks are listed in the encrypted secrets, as on the existing Zero 2 W. The kiln does not host its own network.
