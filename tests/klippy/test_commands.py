@@ -229,6 +229,33 @@ def test_a_bug_in_the_control_loop_is_a_fault(rig: Rig, monkeypatch: pytest.Monk
     rig.firing(go)
 
 
+def test_a_core_status_that_keeps_raising(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    def broken(*args: Any) -> None:
+        raise RuntimeError("a bug")
+
+    def go(k: Any) -> None:
+        before = k.status()
+        with monkeypatch.context() as patch:
+            patch.setattr(k.kiln.core, "status", broken)
+            k.wait(3)
+            s = k.status()
+            assert (s["state"], s["fault"]["code"]) == ("fault", "internal")
+            assert not shapes.mismatches(s, shapes.STATUS)
+            assert s["events"][-1]["event"] == "faulted" and s["change"] > before["change"]
+            assert not s["contactor"] and not s["duty"]
+            assert not rig.world.contactor and not rig.world.ssr
+            assert json.loads((rig.folder / "fault").read_text())["code"] == "internal"
+            ticked = k.kiln.next_tick
+            k.wait(3)
+            assert k.kiln.next_tick > ticked and k.state == "ready"  # the timer still runs
+        k.wait(2)
+        assert k.status()["fault"]["code"] == "internal"
+        assert rig.world.now - k.status()["tick_mono_s"] < 1.1
+
+    rig.firing(go)
+    assert rig.named().count("faulted") == 1
+
+
 @pytest.mark.parametrize("state", ["ramp", "idle"])
 @pytest.mark.parametrize("part", ["sensor.take", "heatsink.get_temp"])
 def test_a_reading_that_raises(

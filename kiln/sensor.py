@@ -134,8 +134,10 @@ class KilnMAX31856(driver.MAX31856):  # type: ignore[misc]
         self._callback(at, temp)
 
     def _repeat(self, at: float) -> None:
-        if self.fed:
-            self._callback(at, self.fed[1])
+        # `fed` can be older: the core may have come to believe a jump that the heater didn't get
+        last = self.believed or self.fed
+        if last:
+            self._callback(at, last[1])
 
     def _ask_again(self, eventtime: float) -> None:
         clock = self.mcu.print_time_to_clock(self.mcu.estimated_print_time(eventtime) + 0.1)

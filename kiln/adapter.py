@@ -238,7 +238,8 @@ class Controller:
             events = self._act(now)
         except Exception:
             logging.exception("kiln: events")
-        self.latch.set(self._fault(), now)
+        fault = self._fault()
+        self.latch.set(fault, now)
         try:
             self._publish()
         except Exception:
@@ -246,7 +247,19 @@ class Controller:
             logging.exception("kiln: status")
             self.status = {
                 **self.status,
-                **self.core.status(),
+                "state": self.core.state,
+                "waiting": False,
+                "paused": False,
+                "change": self.core.change,
+                "actions": ["clear_fault"],
+                "target_range_c": None,
+                "pause_left_s": 0,
+                "levelled_off_c": None,
+                "outcome": self.core.outcome,
+                "cooling_ramp": False,
+                "setpoint_c": None,
+                "hold_left_s": 0,
+                "fault": {"code": fault[0], "text": fault[1]} if fault else None,
                 "contactor": self.power.closed,
                 "duty": self.power.duty,
                 "events": list(self.events),
@@ -377,10 +390,9 @@ class Controller:
         return self.status
 
     def _fault(self) -> Fault | None:
-        if self.core.state != FAULT:
-            return None
-        fault = self.core.status()["fault"]
-        return fault["code"], fault["text"]
+        """Not from the core's status, which may be what is broken"""
+        code, text = self.core.fault_code, self.core.fault_text
+        return None if code is None or text is None else (code, text)
 
     # ---- commands
 

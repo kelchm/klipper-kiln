@@ -169,6 +169,35 @@ def test_a_jump_down_never_turns_the_heat_on(rig: Rig) -> None:
     rig.run(go)
 
 
+def test_a_second_jump_repeats_what_the_core_believes(rig: Rig) -> None:
+    """Not the lower reading that the heater got before the core believed the way back up"""
+    rig.heat(900)
+
+    def go(k: Any) -> None:
+        k.wait(3)
+        sensor = k.kiln.sensor
+        segments = [{"rate_c_per_h": None, "target_c": t} for t in (900, 500)]
+        program = {"format": 1, "id": "down", "name": "Down", "segments": segments}
+        k.ok("program_save", program=program)
+        rig.world.tc_offset = -150.0
+        k.until(lambda: sensor.believed[1] < 800 and sensor.fed[1] < 800, 10, 0.01)
+        rig.world.tc_offset = 0.0
+        k.until(lambda: sensor.believed[1] > 850, 10, 0.001)
+        assert sensor.fed[1] < 800  # the heater has not had the new one yet
+        now = rig.world.now
+        rig.world.tc_offset = -150.0
+        k.ok("start", program="down", segment=2)
+        while k.status()["state"] == "ramp":
+            assert not rig.world.ssr and not k.status()["duty"] and k.state == "ready"
+            assert rig.world.now - now < 7
+            k.wait(0.02)
+        assert k.status()["fault"]["code"] == "jumped"
+        k.wait(1)
+        assert not rig.world.contactor and not rig.world.ssr
+
+    rig.run(go)
+
+
 def test_a_short_jump_is_ignored(rig: Rig) -> None:
     rig.heat(900)
 
