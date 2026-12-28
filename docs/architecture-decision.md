@@ -52,4 +52,4 @@ Limit: after a full Klipper shutdown the display board ignores drawing commands,
 
 The full design, build order and known limits are in [design.md](design.md).
 
-A licence is still to be chosen. The repo is public with none. GPLv3 is the safe choice for code that runs inside Klipper.
+The repository is under the MIT licence, with the font and simulator exceptions listed in [README.md](../README.md#licence). As noted there, running `kiln/` inside stock Klipper makes a combined work under the GPLv3.
