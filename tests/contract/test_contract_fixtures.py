@@ -228,19 +228,47 @@ def test_status_agrees_with_itself(name: str) -> None:
         assert abs(k["setpoint_c"] - k["temp_c"]) <= k["limits"]["holdback_c"]
 
 
+def hold_extension_s(initial_plan: list[dict[str, Any]], hold_events: list[dict[str, Any]]) -> int:
+    """What the hold changes, oldest first, add to limit_s: only time above each segment's longest
+    hold so far."""
+    peak = [x["hold_s"] for x in initial_plan]
+    total = 0
+    for e in hold_events:
+        i = e["segment"] - 1
+        total += max(0, e["new"] - peak[i])
+        peak[i] = max(peak[i], e["new"])
+    return total
+
+
 @each_status
 def test_run_time_limit(name: str) -> None:
-    """Fixed at the start. Only a longer hold moves it, never a pause."""
+    """Fixed at the start. Only a hold longer than any before moves it, never a pause."""
     k = KILN[name]
-    plan, longer = [dict(x) for x in k["plan"]], 0
+    plan = [dict(x) for x in k["plan"]]
     holds = [e for e in k["events"] if e["event"] == "adjusted" and e["what"] == "hold_s"]
     for e in reversed(holds):  # back to the program as started
         plan[e["segment"] - 1]["hold_s"] = e["old"]
-        longer += max(0, e["new"] - e["old"])
     at_start = 0
     if plan:
         at_start = round(3 * 3600 + 1.5 * nominal_s(plan, k["start_segment"], k["start_c"]))
-    assert k["limit_s"] == at_start + longer
+    assert k["limit_s"] == at_start + hold_extension_s(plan, holds)
+
+
+@pytest.mark.parametrize(
+    ("holds", "added"),
+    [
+        ([600, 300], 0),
+        ([600, 300, 600], 0),
+        ([600, 300, 600, 300, 600, 300, 600], 0),
+        ([600, 900], 300),
+        ([600, 300, 900, 300, 900], 300),
+    ],
+)
+def test_only_a_new_longest_hold_extends_the_limit(holds: list[int], added: int) -> None:
+    # Segment 1 is longer and never changes: each segment has its own longest hold.
+    plan = [{"hold_s": 3600}, {"hold_s": holds[0]}]
+    events = [{"segment": 2, "old": a, "new": b} for a, b in itertools.pairwise(holds)]
+    assert hold_extension_s(plan, events) == added
 
 
 def test_a_pause_does_not_move_the_limit() -> None:

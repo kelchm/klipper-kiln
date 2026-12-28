@@ -95,7 +95,7 @@ These describe the current firing, or the last one since Klipper started, until 
 | `peak_c` | number or null | Highest reading of the firing |
 | `elapsed_s` | int | Time since the start. Stops when heating ends |
 | `hold_left_s` | int | Hold time left in this segment; during its ramp, the whole hold. 0 when not heating |
-| `limit_s` | int | `elapsed_s` at which the run-time fault trips. 0 if none. Set at the start, and only a longer hold moves it (section 4) |
+| `limit_s` | int | `elapsed_s` at which the run-time fault trips. 0 if none. Set at the start, and only a hold longer than that segment's longest so far moves it (section 4) |
 | `cool_to_c` | number | Where cooling ends: the program's, or 100 |
 | `fault` | `{code, text}` or null | Set exactly when `state` is `fault` |
 
@@ -191,7 +191,7 @@ Those marked * are in `actions` when they apply. All reply with the plain result
 | `pause` * | | Stays at this temperature, hold clock stopped, for up to 2 h. `limit_s` stays put. Nothing if already paused | "No firing is running" |
 | `resume` * | | Nothing if not paused | "No firing is running" |
 | `skip` * | | Next segment, or heat off after the last | "No firing is running" |
-| `adjust_hold` * | `delta_s` | Changes this segment's hold, limited to 0–24 h. Below the time served, the hold ends. A longer hold moves `limit_s` | "No firing is running" |
+| `adjust_hold` * | `delta_s` | Changes this segment's hold, limited to 0–24 h. Below the time served, the hold ends. A hold longer than this segment's longest so far moves `limit_s` | "No firing is running" |
 | `adjust_target` * | `delta_c` | Moves this segment's target | "No firing is running"; "Target must stay between 2010 and 2190°F" |
 | `acknowledge` * | | `complete` becomes `idle`, and `interrupted` becomes null. Otherwise, and in `fault`, nothing | Never |
 | `clear_fault` * | | Clears the latch. A cause that is still there stops the next start | "There is no fault" |
@@ -207,7 +207,7 @@ Those marked * are in `actions` when they apply. All reply with the plain result
 Also `acknowledge` while `interrupted` is set outside `fault`, and `save_changes` in any state while `changed` is true and `program` isn't null. `start` and `manual` are left out while there is no valid reading. The order means nothing.
 
 - **Target limits:** within 50 °C of the program *as started*, even after `save_changes`, and at most 1230 °C. A ramp can't be turned round. A manual hold can go anywhere from 20 to 1230 °C.
-- **Run-time limit:** at the start `limit_s = round(3 * 3600 + 1.5 * nominal)`, where `nominal` is the nominal time of section 1, counted from the starting segment and `start_c`. `elapsed_s` keeps counting in a pause and a pause never moves the limit, so pausing again and again can't outlast it. `adjust_hold` adds `max(0, new_hold_s - old_hold_s)`. Nothing else changes it.
+- **Run-time limit:** at the start `limit_s = round(3 * 3600 + 1.5 * nominal)`, where `nominal` is the nominal time of section 1, counted from the starting segment and `start_c`. `elapsed_s` keeps counting in a pause and a pause never moves the limit, so pausing again and again can't outlast it. Each segment's `longest_hold_s` starts as its `hold_s` in the starting plan. `adjust_hold` adds `max(0, new_hold_s - longest_hold_s)`, then sets `longest_hold_s = max(longest_hold_s, new_hold_s)`, so shortening and lengthening a hold again and again can't extend the limit. Nothing else changes it.
 - **Target steps:** send the wanted target, converted and rounded, minus the target in `plan`. Adding up rounded steps drifts.
 - `save_changes` raises no event, so `change` stays the same.
 
