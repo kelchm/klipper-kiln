@@ -1003,6 +1003,10 @@ class Recorder:
         if kind == "acknowledged":
             self.interruption = None
         a = self.active
+        if a is None and self.pending and kind == "acknowledged":
+            # Before the first good reading, which may never come: goes at the end of the old run
+            rid, log = self.pending
+            a = _Active(rid, mono - log.last_t, log, log.last_t)
         if a is None:
             return
         t = self._reach(a, mono)

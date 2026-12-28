@@ -427,6 +427,7 @@ class Controller:
             args = arguments(name, given, as_text=source == "console")
             if name in FIRING:
                 self._expect(args.get("expect_change"))
+                self._must_be_running()
                 if name not in ("start", "save_changes"):  # these look again after a wait
                     args.pop("expect_change", None)
             # What the core can do by itself has no method here
@@ -471,6 +472,11 @@ class Controller:
         if change not in (None, self.core.change):
             raise Failed("stale", STALE)
 
+    def _must_be_running(self) -> None:
+        """Recording stops at a shutdown, so what a command did after it could be lost"""
+        if self.leaving or self.printer.is_shutdown():
+            raise Refused("Klipper is restarting")
+
     def _when_done(self, future: Future[Any], callback: Callable[[float], None]) -> None:
         """Calls back in the main thread"""
 
@@ -492,8 +498,7 @@ class Controller:
 
     def _begin(self, start: Callable[[], None], file_digest: str = "") -> None:
         now = self.reactor.monotonic()
-        if self.leaving or self.printer.is_shutdown():
-            raise Refused("Klipper is restarting")
+        self._must_be_running()  # `start` has waited for the card since it was asked
         if self.panel and self.panel.front_down:
             raise Refused("The front stop button is pressed")
         if self.core.state not in (*HEATING, FAULT) and not self._live(self._age(now)):

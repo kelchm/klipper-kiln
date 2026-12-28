@@ -176,6 +176,7 @@ Examples: `commands.json`. The web calls `printer.kiln.<name>` on Moonraker, whi
 - **Every endpoint catches every exception** and replies with `internal`. One that escapes shuts Klipper down and ends the firing (`webhooks.py`, `_process_request`).
 - **`expect_change`** is an optional whole number on every firing command. It is checked before anything else about the kiln. The panel and web page always send the `change` they were showing.
 - **`abort` is always accepted:** whatever `expect_change` says, whatever other arguments it gets, in any state. With nothing to stop it does nothing.
+- **While Klipper is shut down or restarting,** every other firing command is refused: "Klipper is restarting". Recording has stopped by then, so what they did could be lost.
 - Texts are one sentence. Temperatures in them are whole °F, except in program problems, which use the file's °C.
 - A command that must wait for the SD card waits outside the control tick. A `start` that was waiting is refused if there was a stop, a fault or `TURN_OFF_HEATERS` meanwhile.
 
@@ -193,7 +194,7 @@ Those marked * are in `actions` when they apply. All reply with the plain result
 | `skip` * | | Next segment, or heat off after the last | "No firing is running" |
 | `adjust_hold` * | `delta_s` | Changes this segment's hold, limited to 0–24 h. Below the time served, the hold ends. A hold longer than this segment's longest so far moves `limit_s` | "No firing is running" |
 | `adjust_target` * | `delta_c` | Moves this segment's target | "No firing is running"; "Target must stay between 2010 and 2190°F" |
-| `acknowledge` * | | `complete` becomes `idle`, and `interrupted` becomes null. Otherwise, and in `fault`, nothing | Never |
+| `acknowledge` * | | `complete` becomes `idle`, and `interrupted` becomes null. Otherwise, and in `fault`, nothing | Only as above |
 | `clear_fault` * | | Clears the latch. A cause that is still there stops the next start | "There is no fault" |
 | `save_changes` * | | Writes the changed plan to the program file. Adds `rev` to the reply | "There are no changes to save"; `conflict` "This program was edited since the firing started"; `not_found` "This program was deleted" |
 
