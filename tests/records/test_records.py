@@ -68,7 +68,7 @@ def test_reads_the_fixtures_as_expected(name: str) -> None:
         "plan_as_fired": record.plan,
     } == EXPECTED[name]
     if record.log.end:
-        assert records.summarise(record) == record.log.end["summary"]
+        assert record.log.summary() == record.log.end["summary"]
 
 
 def test_builds_the_fixture_index(tmp_path: Path) -> None:
@@ -111,7 +111,7 @@ def test_heating_time_is_the_ending_event_or_else_the_last_sample_before() -> No
         ({"e": "end", "t": 99, "why": "superseded"}, 30),
     ]:
         later: records.Line = [100, 90.0, None, 0.0, 30.0]
-        assert records.summarise(records.digest([*rows, line, later])) == {
+        assert records.digest([*rows, line, later]).log.summary() == {
             "outcome": outcome([line]),
             "peak": 100.0,
             "peak_t": 10,

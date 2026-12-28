@@ -2,7 +2,6 @@
 
 import json
 import logging
-import os
 import queue
 import threading
 from collections.abc import Callable
@@ -10,6 +9,7 @@ from concurrent.futures import Future
 from pathlib import Path
 from typing import Any
 
+from .core.files import replace, sync_folder
 from .core.firing import FAULTS
 
 Fault = tuple[str, str]  # code, text
@@ -79,17 +79,8 @@ class FaultFile:
             self.path.unlink(missing_ok=True)
         else:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            temporary = self.path.with_name(self.path.name + ".tmp")
-            with temporary.open("w", encoding="utf-8") as f:
-                json.dump({"code": fault[0], "text": fault[1]}, f)
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace(temporary, self.path)
-        folder = os.open(self.path.parent, os.O_RDONLY)
-        try:
-            os.fsync(folder)
-        finally:
-            os.close(folder)
+            replace(self.path, json.dumps({"code": fault[0], "text": fault[1]}).encode())
+        sync_folder(self.path.parent)
 
 
 class FaultLatch:

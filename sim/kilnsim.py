@@ -89,15 +89,18 @@ class Simulator:
         # Short, because the path of a socket has to be
         self.sockets = Path(tempfile.mkdtemp(prefix="kilnsim", dir="/tmp"))
         self.socket = str(self.sockets / "klippy")
-        config = vsim.write_config(
+        self.config = vsim.write_config(
             self.folder,
             panel=True,
             programs=programs.resolve(),
             records=self.records.resolve(),
             fault=self.folder.resolve() / "fault.json",
         )
+        self.args = self.start_args()
+
+    def start_args(self) -> dict[str, Any]:
         log = str(self.folder / "klippy.log")
-        self.args = vsim.start_args(config, apiserver=self.socket, log_file=log)
+        return vsim.start_args(self.config, apiserver=self.socket, log_file=log)
 
     # ---- klippy's thread
 
@@ -111,11 +114,7 @@ class Simulator:
                 if why == "killed":
                     self.world.note("klippy: killed")
                     self.pause(self.down_s)
-                    self.args = vsim.start_args(
-                        Path(self.args["config_file"]),
-                        apiserver=self.socket,
-                        log_file=self.args["log_file"],
-                    )
+                    self.args = self.start_args()
                 else:
                     self.args["start_reason"] = why
                     self.pause(1.0)

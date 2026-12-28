@@ -18,14 +18,8 @@ from typing import Any
 
 Data = dict[str, Any]
 METHODS = {
-    "printer.info": "info",
-    "printer.objects.list": "objects/list",
-    "printer.objects.query": "objects/query",
     "printer.objects.subscribe": "objects/subscribe",
-    "printer.gcode.script": "gcode/script",
     "printer.emergency_stop": "emergency_stop",
-    "printer.restart": "gcode/restart",
-    "printer.firmware_restart": "gcode/firmware_restart",
 }
 LOOK_S = 0.25  # how often klippy is asked how it is
 SHUTDOWN = "klippy_shutdown"

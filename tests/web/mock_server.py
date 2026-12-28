@@ -5,13 +5,11 @@ are disconnect, stale, conflict and normal. Changes live only in memory.
 This is a fixture viewer and command double, not a thermal simulator.
 """
 
-import base64
 import hashlib
 import itertools
 import json
 import mimetypes
 import select
-import struct
 import threading
 import time
 from copy import deepcopy
@@ -20,6 +18,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
+from sim.moonraker import Gone, WebSocket
 from tests.contract import shapes
 
 Data = dict[str, Any]
@@ -474,67 +473,26 @@ class Handler(BaseHTTPRequestHandler):
         if data:
             self.wfile.write(data)
 
-    def read_exact(self, size: int) -> bytes:
-        buf = bytearray()
-        while len(buf) < size:
-            block = self.rfile.read(size - len(buf))
-            if not block:
-                raise EOFError
-            buf.extend(block)
-        return bytes(buf)
-
-    def frame(self, opcode: int, payload: bytes) -> None:
-        n = len(payload)
-        size = (
-            bytes([n])
-            if n < 126
-            else (struct.pack("!BH", 126, n) if n <= 65535 else struct.pack("!BQ", 127, n))
-        )
-        self.wfile.write(bytes([128 | opcode]) + size + payload)
-
-    def receive(self) -> Data:
-        message = bytearray()
-        while True:
-            first, size = self.read_exact(2)
-            opcode = first & 15
-            if not size & 128:
-                raise EOFError
-            n = size & 127
-            if n >= 126:
-                n = int.from_bytes(self.read_exact(2 if n == 126 else 8))
-            if n + len(message) > 1_000_000:
-                raise EOFError
-            mask = self.read_exact(4)
-            payload = bytes(b ^ mask[i % 4] for i, b in enumerate(self.read_exact(n)))
-            if opcode == 8:
-                self.frame(8, payload)
-                raise EOFError
-            if opcode == 9:
-                self.frame(10, payload)
-            if opcode in (0, 1):
-                message.extend(payload)
-                if first & 128:
-                    request: Data = json.loads(message)
-                    return request
-
     def websocket(self) -> None:
         self.close_connection = True
         key = self.headers.get("Sec-WebSocket-Key")
         if not key:
             self.send_error(400)
             return
-        sha = hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode())
         self.send_response(101)
         self.send_header("Upgrade", "websocket")
         self.send_header("Connection", "Upgrade")
-        self.send_header("Sec-WebSocket-Accept", base64.b64encode(sha.digest()).decode())
+        self.send_header("Sec-WebSocket-Accept", WebSocket.accept(key))
         self.end_headers()
+        browser = WebSocket(self.connection)
         demo = self.server.demo
         previous: Data | None = None
         try:
             while demo.mode != "disconnect":
                 if select.select([self.connection], [], [], 0.12)[0]:
-                    req = self.receive()
+                    req = browser.receive()
+                    if req is None:
+                        continue
                     with demo.lock:
                         result = demo.rpc(req)
                         if req["method"] == "printer.objects.subscribe":
@@ -550,26 +508,18 @@ class Handler(BaseHTTPRequestHandler):
                             )
                         ):
                             continue
-                        reply = json.dumps({"jsonrpc": "2.0", "id": req["id"], "result": result})
-                    self.frame(1, reply.encode())
+                        reply = {"id": req["id"], "result": deepcopy(result)}
+                    browser.send(reply)
                 if previous is not None:
                     with demo.lock:
                         current = demo.snapshot()
                     k = current["status"]["kiln"]
                     delta = {field: v for field, v in k.items() if previous[field] != v}
                     if delta:
-                        self.frame(
-                            1,
-                            json.dumps(
-                                {
-                                    "jsonrpc": "2.0",
-                                    "method": "notify_status_update",
-                                    "params": [{"kiln": delta}, current["eventtime"]],
-                                }
-                            ).encode(),
-                        )
+                        update = [{"kiln": delta}, current["eventtime"]]
+                        browser.send({"method": "notify_status_update", "params": update})
                     previous = k
-        except (OSError, EOFError):
+        except Gone:
             pass
 
 

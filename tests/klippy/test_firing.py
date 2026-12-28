@@ -5,7 +5,7 @@ from typing import Any
 
 import pytest
 
-from kiln.records import read, summarise
+from kiln.records import read
 
 from .conftest import Rig
 
@@ -43,7 +43,7 @@ def test_full_firing(rig: Rig, name: str) -> None:
     rig.run(go)
     assert [text for _, text in rig.world.log] == ["contactor closed", "contactor open"]
     record = read(str(rig.records / "0001.jsonl"))
-    summary = summarise(record)
+    summary = record.log.summary()
     assert summary["outcome"] == "finished"
     assert summary["peak"] == pytest.approx(max(s["target_c"] for s in segments), abs=3)
     assert summary["on_s"] == pytest.approx(rig.world.plant.on_s, rel=0.02)

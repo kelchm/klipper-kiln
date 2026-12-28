@@ -9,6 +9,7 @@ import re
 from pathlib import Path
 from typing import Any, cast
 
+from .files import replace
 from .firing import Limits, Program, Segment, nominal_s
 
 ID = re.compile(r"[a-z0-9][a-z0-9_]{0,31}")
@@ -257,7 +258,7 @@ class Library:
         now = self._now(id)
         if rev != (now["rev"] or 0 if now else 0):
             raise ProgramError("conflict", "Changed somewhere else since you opened it")
-        path, deleted, kept = self._path(id), self._deleted_path(id), self._kept_path(id)
+        path, deleted, kept = (self._path(id, end) for end in ("", ".deleted", ".kept"))
         if _rev_in(deleted) > max(_rev_in(path), _rev_in(kept)):
             os.replace(deleted, kept)
         os.replace(path, deleted)
@@ -265,14 +266,8 @@ class Library:
 
     # ---- inside
 
-    def _path(self, id: str) -> Path:
-        return self.folder / f"{id}.json"
-
-    def _deleted_path(self, id: str) -> Path:
-        return self.folder / f"{id}.json.deleted"
-
-    def _kept_path(self, id: str) -> Path:
-        return self.folder / f"{id}.json.kept"
+    def _path(self, id: str, end: str = "") -> Path:
+        return self.folder / f"{id}.json{end}"
 
     def _read(self, id: str) -> Program:
         try:
@@ -308,18 +303,12 @@ class Library:
 
     def _deleted_rev(self, id: str) -> int:
         """So that deleting and creating again never uses a rev twice"""
-        return max(_rev_in(self._deleted_path(id)), _rev_in(self._kept_path(id)))
+        return max(_rev_in(self._path(id, ".deleted")), _rev_in(self._path(id, ".kept")))
 
     def _write(self, id: str, program: Program) -> None:
         self.folder.mkdir(parents=True, exist_ok=True)
-        path = self._path(id)
-        temporary = path.with_name(path.name + ".tmp")
-        with temporary.open("w", encoding="utf-8") as f:
-            json.dump(program, f, indent=2, ensure_ascii=False)
-            f.write("\n")
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(temporary, path)
+        text = json.dumps(program, indent=2, ensure_ascii=False) + "\n"
+        replace(self._path(id), text.encode())
 
     # Replaced, never edited, because the panel may be reading them in another thread
 
