@@ -67,6 +67,11 @@ def schedule(b: Bitmap, s: Data, plot: bool) -> str:
     cursor = (t, c)
     for i, step in enumerate(s["plan"][start - 1 :], start):
         target, hold = step["target_c"], step["hold_s"]
+        if i == s["segment"] and i > start and s["segment_start_c"] is not None:
+            # A skip can start this ramp well short of the previous target.
+            c = s["segment_start_c"]
+            if c != points[-1][1]:
+                points.append((t, c))
         ramp = 3600 * abs(target - c) / (step["rate_c_per_h"] or 200)
         if i == s["segment"]:
             if s["state"] == "hold":
@@ -241,16 +246,11 @@ class Screen(Bitmap):
         elif m.page == 2:
             self.diagnostics(s, c, 0)
         elif m.page == 1 and state not in ("ramp", "hold"):
-            self.form(
-                name(s["interrupted"] or s),
-                "Stopped" if s["interrupted"] else state.title(),
-                [
-                    ("Now", actual),
-                    ("Peak", temp(s["peak_c"])),
-                    ("Elapsed", duration(s["elapsed_s"])),
-                ],
-                "Heat off",
-            )
+            rows = [("Now", actual)]
+            if s["peak_c"] is not None:
+                rows.append(("Peak", temp(s["peak_c"])))
+            rows.append(("Elapsed", duration((old or s)["elapsed_s"])))
+            self.form(name(old or s), "Stopped" if old else state.title(), rows, "Heat off")
         elif state in ("ramp", "hold"):
             self.firing(s, c, layout)
         elif state == "idle":

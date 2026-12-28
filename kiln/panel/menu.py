@@ -272,8 +272,11 @@ def reduce(
         if m.version and m.version[0] != version[0]:
             m = Model()
         muted = m.muted if m.muted == fault_id(s) else None
-        m = replace(m.home(), version=version, muted=muted)
-        if changed:
+        # A command can advance change before its error reaches the screen.
+        if m.view != "message" or s["fault"]:
+            m = m.home()
+        m = replace(m, version=version, muted=muted)
+        if changed and m.view != "message":
             return m, None
     if m.view != "status" and now - m.last_input >= 30:
         return m.home(), None

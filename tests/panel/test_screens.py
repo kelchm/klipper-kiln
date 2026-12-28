@@ -3,12 +3,13 @@
 import json
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
 from kiln.panel.bitmap import fit, width
 from kiln.panel.menu import Model, fault_id, reading, stale
-from kiln.panel.screens import Screen, labels, temp
+from kiln.panel.screens import Screen, labels, schedule, temp
 
 from . import FIXTURES, library, status
 from .png1bit import pixels, read, write
@@ -46,6 +47,7 @@ def scenes() -> dict[str, bytes]:
         "paused",
         "levelled_off",
         "controlled_cooling",
+        "interrupted",
     ):
         draw(key + "_detail", key, Model(page=1))
     draw("lag", "waiting", temp_c=1100.0)
@@ -119,6 +121,15 @@ def test_age_between_ticks() -> None:
     assert reading(s, now + 2.9) is None
     assert not stale(s, s["tick_mono_s"] + 3)
     assert stale(s, s["tick_mono_s"] + 3.001)
+
+
+def test_skipped_ramp_uses_actual_start_for_eta_and_cursor() -> None:
+    s, _ = status("ramp")
+    s.update(segment=3, segment_start_c=680, setpoint_c=680, hold_left_s=600)
+    screen = Mock()
+    assert schedule(screen, s, plot=True) == "~14h"
+    # 8.2 nominal hours into a 22.4 hour plan, at 680°C on the 21-1204°C axis.
+    assert screen.plot.call_args.args[1] == (47, 56)
 
 
 def test_pixels_and_units() -> None:

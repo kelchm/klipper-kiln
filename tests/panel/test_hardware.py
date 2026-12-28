@@ -515,3 +515,77 @@ def test_lcd_init_failure_never_enables_blind_edits(monkeypatch: pytest.MonkeyPa
     b.controller.command.assert_not_called()
     b.keys["^!menu:PF0"](b.now, 1)
     b.controller.abort.assert_called_once_with(reason="panel")
+
+
+def test_boot_delay_uses_packet_time() -> None:
+    b = Board()
+    boot = b.now
+    b.ready()
+    b.cw(boot + 0.499)
+    assert b.panel.model.page == 0
+    b.cw(boot + 0.5)
+    assert b.panel.model.page == 1
+
+
+def test_release_during_armed_flush_cannot_start(monkeypatch: pytest.MonkeyPatch) -> None:
+    b = Board()
+    b.ready()
+    b.click()
+    b.click()
+    button = b.keys["^!menu:PB1"]
+    pressed = b.now
+    button(pressed, 1)
+    flush = b.lcd.flush
+
+    def slow_flush() -> None:
+        if b.panel.model.armed_at is not None:
+            b.now += 0.1
+        flush()
+
+    monkeypatch.setattr(b.lcd, "flush", slow_flush)
+    b.run(0.95)
+    assert b.panel.model.armed_at == pytest.approx(pressed + 0.9, abs=1e-6, rel=0)
+    button(pressed + 0.85, 0)
+    assert b.panel.model.view == "status"
+    assert b.controller.command.call_count == 2
+
+
+def test_queued_abort_survives_muted_refresh() -> None:
+    pin = Pin()
+    buzzer = Buzzer(pin, pin)
+    buzzer.ready(0)
+    buzzer.update(0, None, "abort", chimes=False)
+    buzzer.update(0.1, None, chimes=False)
+    buzzer.play(0.3)
+    assert pin.pitches() == [1500]
+
+
+def test_stop_error_survives_change_until_fault() -> None:
+    b = Board("ramp")
+    b.ready()
+    b.controller.abort.side_effect = RuntimeError("lost reply")
+    b.keys["^!menu:PF0"](b.now, 1)
+    b.s["change"] += 1
+    b.run()
+    assert b.panel.model.view == "message"
+    assert b.panel.model.message == "Stop unknown"
+    b.s, _ = status("fault")
+    b.s["change"] += 1
+    b.s["events"][-1]["change"] += 1
+    b.panel.notify()
+    b.run()
+    assert b.panel.model.view == "status"
+
+
+def test_led_failure_keeps_fault_display_and_silence(caplog: pytest.LogCaptureFixture) -> None:
+    b = Board("fault")
+    b.led_helper._check_transmit.side_effect = RuntimeError("LED offline")
+    b.ready()
+    assert pixels(b.lcd.glass.pages) == read(GOLDEN / "fault.png")
+    b.run(0.6)
+    assert b.led_helper._check_transmit.call_count >= 2
+    assert caplog.text.count("Kiln LED update failed") == 1
+    assert not b.panel.failed
+    b.click()
+    assert b.panel.model.muted is not None
+    assert b.panel.buzzer.alarm is None

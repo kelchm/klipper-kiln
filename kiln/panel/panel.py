@@ -50,6 +50,7 @@ class KilnPanel:
         self.lcd_initialized = False
         self.failed = False
         self.sound_failed = False
+        self.led_failed = False
         self.paint_timer = self.reactor.register_timer(self._paint)
         self.sound_timer = self.reactor.register_timer(self._play)
         buttons = printer.load_object(config, "buttons")
@@ -196,7 +197,13 @@ class KilnPanel:
             now, None if alarm == self.model.muted else alarm, cue, self.model.chimes
         )
         self.reactor.update_timer(self.sound_timer, self.reactor.NOW)
-        self.leds.update(s, now, self.model.night, cue == "abort")
+        try:
+            self.leds.update(s, now, self.model.night, cue == "abort")
+            self.led_failed = False
+        except Exception:
+            if not self.led_failed:
+                logging.exception("Kiln LED update failed")
+            self.led_failed = True
 
     def _paint(self, eventtime: float) -> float:
         if not self.ready:
