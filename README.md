@@ -82,6 +82,10 @@ tools/                           # Dev tooling.
     JetBrainsMono-Bold.ttf       # SIL OFL; source for the big-digit glyphs.
 ```
 
+## Try it on a computer
+
+`mise run sim` runs the new controller with a simulated kiln: real Klipper, the front panel and the web page. It replaces the macros described here once it has been tested on the kiln. See [docs/klipper-layer.md](docs/klipper-layer.md).
+
 ## Bring-up on a fresh Pi
 
 1. Flash Raspberry Pi OS Lite 64-bit (Trixie) via Imager. Hostname `duncan0`, user `kelchm`, SSH key from 1Password agent.
@@ -112,9 +116,10 @@ tools/                           # Dev tooling.
 
 ## Licence
 
-This repository is under the [MIT License](LICENSE), except for its fonts:
+This repository is under the [MIT License](LICENSE), except for its fonts and three files of the simulator:
 
 - JetBrains Mono, `tools/fonts/JetBrainsMono-Bold.ttf`, is under the [SIL Open Font License 1.1](tools/fonts/JetBrainsMono.LICENSE). So are the glyphs drawn from it: the large ones in `kiln/panel/fonts.py`, and `config/big-digits.generated.cfg`.
 - The small 5×7 typeface in `kiln/panel/fonts.py` is CC0 1.0.
+- `sim/sil/board_sil.c`, `sim/f042.dict` and `sim/host.dict` derive from Klipper v0.13.0 and are under the [GNU GPL, version 3 only](COPYING.GPLv3) (`GPL-3.0-only`). They are for tests and the simulator, and never run on the kiln.
 
-Klipper is not included here. It is under the GNU GPLv3, and running the controller module inside it makes a combined work that falls under the GPLv3 as a whole.
+Klipper itself is not included here; `mise run klipper` fetches it. It is under the GNU GPLv3, and running `kiln/` inside stock Klipper makes a combined work that falls under the GPLv3 as a whole.

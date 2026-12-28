@@ -113,7 +113,7 @@ These describe the current firing, or the last one since Klipper started, until 
 | `heatsink_warn` | bool | Above the warning level |
 | `tick_mono_s` | number | Klipper's monotonic time at the last completed control tick, once a second in every state |
 | `boot_id` | text | Random, new each time Klipper starts. Not the Pi's boot id |
-| `sensor` | object | `valid`: the last good reading is at most 3 s old. `age_s`: its age at the tick, null if there has been none. `bad_readings`, `rewrites`: counts since Klipper started. `problem`: what the thermocouple chip reports now, or null |
+| `sensor` | object | `valid`: the last good reading is at most 3 s old, and the thermocouple board can be set up. `age_s`: its age at the tick, null if there has been none. `bad_readings`, `rewrites`: counts since Klipper started. `problem`: what the thermocouple chip reports now, or null |
 | `release` | text | Running version, `"dev"` if unknown |
 | `ended_by` | text or null | Who aborted this firing: `panel`, `web`, `console`, `heaters_off`, `restart`, `klipper_shutdown`. Null for any other ending |
 | `limits` | object | Constants, so no screen copies them: `min_target_c`, `max_target_c`, `nudge_c`, `min_rate_c_per_h`, `max_rate_c_per_h`, `max_segments`, `max_hold_s`, `max_program_s`, `manual_hold_s`, `pause_max_s`, `holdback_c`, `arrive_c`, `heatsink_warn_c`, `heatsink_max_c` |
@@ -147,7 +147,7 @@ After an interruption `state` is `cooling` or `idle`, or `fault` if one was left
 - **When stale,** show no current temperature, setpoint, power, time left or actions, and never a cached idle screen. The last values may be shown only if marked as old, with their age. Say to check the kiln and use its button. `abort` may still be sent; nothing else.
 - **When `boot_id` changes,** discard everything held from before, including drafts and pending confirmations.
 - **No reply means unknown.** Say so, look at the new status, and never repeat a command automatically.
-- Heating continues through bad readings until the last good one is 5 s old, then the core faults. The 5 s run from that reading, as `sensor.age_s` does, not from the first bad one. So for 2 s a firing can be live with no live reading.
+- Heating continues through bad readings until the last good one is 5 s old, then the core faults. The 5 s run from when that reading was taken, as `sensor.age_s` does, not from the first bad one. A good reading that comes later than that is still a fault. So for 2 s a firing can be live with no live reading.
 - `start` and `manual` check `sensor.valid` again when they run, whatever `actions` showed.
 
 ## 4. Commands
@@ -177,7 +177,7 @@ Examples: `commands.json`. The web calls `printer.kiln.<name>` on Moonraker, whi
 - **`expect_change`** is an optional whole number on every firing command. It is checked before anything else about the kiln. The panel and web page always send the `change` they were showing.
 - **`abort` is always accepted:** whatever `expect_change` says, whatever other arguments it gets, in any state. With nothing to stop it does nothing.
 - Texts are one sentence. Temperatures in them are whole °F, except in program problems, which use the file's °C.
-- A command that must wait for the SD card waits outside the control tick.
+- A command that must wait for the SD card waits outside the control tick. A `start` that was waiting is refused if there was a stop, a fault or `TURN_OFF_HEATERS` meanwhile.
 
 ### Firing commands
 

@@ -646,6 +646,14 @@ class Kiln:
         self._stop("fault")
         self._emit("faulted", code=code, text=text, setpoint_c=setpoint)
 
+    @property
+    def fault_code(self) -> str | None:
+        return self._fault[0] if self._fault else None
+
+    @property
+    def fault_text(self) -> str | None:
+        return self._fault[1] if self._fault else None
+
     def clear_fault(self) -> None:
         if self.state != FAULT:
             raise Refused("There is no fault")

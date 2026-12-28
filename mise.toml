@@ -32,9 +32,24 @@ depends = ["install"]
 run = "uv run --no-sync mypy"
 
 [tasks.test]
-description = "Run the tests"
+description = "Run the tests. Those that need Klipper are skipped until `mise run klipper` has run"
 depends = ["install"]
-run = "uv run --no-sync pytest"
+run = "uv run --no-sync pytest --numprocesses 4 --ignore tests/process"
+
+[tasks.test-klippy]
+description = "Run the module in Klipper's own host code, in simulated time"
+depends = ["klipper"]
+run = "uv run --no-sync pytest --numprocesses 4 tests/klippy tests/panel/test_hardware.py"
+
+[tasks.test-process]
+description = "Run real klippy processes against Klipper's compiled microcontroller code"
+depends = ["sil"]
+run = "uv run --no-sync pytest tests/process"
+
+[tasks.sim]
+description = "Run the kiln on this computer: front panel, web page and Klipper with a simulated kiln"
+depends = ["klipper"]
+run = "uv run --no-sync python -m sim.kilnsim"
 
 [tasks.check]
 description = "Everything CI runs"
@@ -51,6 +66,10 @@ if [ "$(git -C "$KLIPPER_DIR" rev-parse --verify -q HEAD 2>/dev/null)" != "$KLIP
   git -C "$KLIPPER_DIR" fetch -q --depth 1 "$KLIPPER_REPO" "$KLIPPER_COMMIT"
   git -C "$KLIPPER_DIR" checkout -q --detach "$KLIPPER_COMMIT"
 fi
+# Our module, as it is on the kiln: a link in extras/. Nothing of Klipper's own is changed
+grep -qx klippy/extras/kiln "$KLIPPER_DIR/.git/info/exclude" ||
+  echo klippy/extras/kiln >> "$KLIPPER_DIR/.git/info/exclude"
+ln -sfn "$PWD/kiln" "$KLIPPER_DIR/klippy/extras/kiln"
 changes=$(git -C "$KLIPPER_DIR" status --porcelain --untracked-files=normal)
 if [ -n "$changes" ]; then
   printf 'Klipper in %s has local changes, so it is not %s. Delete the folder and run this again:\n%s\n' \
@@ -58,5 +77,11 @@ if [ -n "$changes" ]; then
   exit 1
 fi
 uv sync --locked --inexact --group klippy
+sh sim/sil/build_chelper.sh
 echo "Klipper $KLIPPER_VERSION ($KLIPPER_COMMIT) is in $KLIPPER_DIR"
 '''
+
+[tasks.sil]
+description = "Build Klipper's microcontroller code as a program for `test-process`"
+depends = ["klipper"]
+run = "sh sim/sil/build.sh"
