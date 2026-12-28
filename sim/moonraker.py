@@ -121,8 +121,9 @@ class WebSocket:
         self._write(1, json.dumps({"jsonrpc": "2.0", **message}).encode())
 
     def receive(self) -> Data | None:
-        """None if it was only a ping"""
+        """None if it was only a ping. One between a message's fragments doesn't end the message"""
         message = b""
+        started = False
         while True:
             first, size = self._read(2)
             if not size & 0x80:
@@ -140,8 +141,10 @@ class WebSocket:
                 raise Gone
             if kind == 9:
                 self._write(10, payload)
-                return None
+                if not started:
+                    return None
             if kind in (0, 1):
+                started = True
                 message += payload
                 if first & 0x80:
                     request: Data = json.loads(message)
