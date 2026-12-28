@@ -61,6 +61,7 @@ class World:
         self.boards: dict[str, Board] = {}
         self.reactor: Any = None
         self.printer: Any = None
+        self.crashed: Exception | None = None  # the first one that got out of Klipper's main loop
         self.boot = "boot-1"  # the Pi's boot id
         self.clock_src = "ntp"
         self.epoch = EPOCH
@@ -81,6 +82,9 @@ class World:
 
     def note(self, text: str) -> None:
         self.log.append((self.now, text))
+
+    def sent(self, board: "Board", p: dict[str, Any]) -> None:
+        """Klipper has just sent this. It takes effect later. For whoever wants to know"""
 
     def times(self, text: str) -> list[float]:
         return [t for t, line in self.log if text in line]
@@ -237,6 +241,7 @@ class Board:
     def receive(self, p: dict[str, Any], minclock: int, queue: Any) -> None:
         """Klipper's serial queue sends nothing before its `minclock`, and keeps each command
         queue in order. Then the message takes a while."""
+        self.world.sent(self, p)
         now = self.world.now
         t = max(self.started + minclock / self.hz, self.sending.get(queue, 0.0))
         if t <= now:
@@ -489,6 +494,7 @@ class Serial(serialhdl.SerialReader):  # type: ignore[misc]
     """A serial port with a `Board` on it"""
 
     board: Board | None = None
+    pipe: tuple[int, ...] = ()
 
     def connect_uart(self, serialport: str, baud: int, rts: bool = True) -> None:
         world = WORLD
@@ -496,7 +502,13 @@ class Serial(serialhdl.SerialReader):  # type: ignore[misc]
             world.boards[serialport] = Board(world, serialport)
         self.board = world.boards[serialport]
         dictionary = DICTIONARY["host" if serialport == "host" else "f042"]
-        self.connect_file(open(os.devnull, "r+b", 0), dictionary)  # noqa: SIM115
+        port = open(os.devnull, "r+b", 0)  # noqa: SIM115
+        self.connect_file(port, dictionary)
+        # `struct serialqueue` begins with a pointer, three numbers and the two ends of its pipe
+        skip = self.ffi_main.sizeof("void *") // self.ffi_main.sizeof("int")
+        numbers = self.ffi_main.cast("int *", self.serialqueue)[skip : skip + 5]
+        assert numbers[0] == port.fileno(), "serialqueue.c has changed"
+        self.pipe = numbers[3], numbers[4]
         self.board.serial = self
 
     def set_clock_est(self, *args: Any) -> None:
@@ -526,6 +538,9 @@ class Serial(serialhdl.SerialReader):  # type: ignore[misc]
         if self.serialqueue is not None and self.board:
             self.board.serial = None
         super().disconnect()
+        for fd in self.pipe:  # Klipper's C code never does
+            os.close(fd)
+        self.pipe = ()
 
 
 serialhdl.SerialReader = Serial
@@ -588,6 +603,14 @@ class Reactor(reactor.PollReactor):  # type: ignore[misc]
         self.monotonic = lambda: WORLD.now
         self._poll: Any = self.poll_class(self._poll)
 
+    def run(self) -> None:
+        """Klipper catches what comes out of here and shuts down. The kiln module restarts it"""
+        try:
+            super().run()
+        except Exception as e:
+            WORLD.crashed = WORLD.crashed or e
+            raise
+
 
 # ---- running it
 
@@ -604,6 +627,9 @@ def crash(world: World) -> None:
         if board.serial is not None:
             board.serial.disconnect()  # only lets go of the port
     printer.lookup_object("webhooks").sconn._handle_disconnect()  # closes its sockets
+    stats = printer.lookup_object("system_stats", None)
+    if stats:
+        stats._disconnect()  # closes /proc/meminfo
     kiln = printer.lookup_object("kiln", None)
     if kiln:
         kiln.recorder.disk.closing = kiln.recorder.disk.abandoned = True
@@ -753,7 +779,7 @@ def life(
         klippers.close()
     if raised:
         raise raised[0]
-    return "killed" if killed else why, returned
+    return "killed" if killed and why != "error_exit" else why, returned
 
 
 def run(
@@ -762,11 +788,14 @@ def run(
     script: Callable[[Session], Any],
     args: dict[str, Any] | None = None,
 ) -> Any:
-    """Runs klippy, with any restarts it asks for, until the script has returned"""
+    """Runs klippy, with any restarts it asks for, until the script has returned. None after a
+    `k.kill()`. Anything else that ends klippy is an error."""
     args = args if args is not None else start_args(config)
     for _ in range(MOST_LIVES):
         why, returned = life(world, args, script)
-        if returned or why in ("exit", "error_exit", "killed"):
+        if why == "error_exit" or (why == "exit" and not returned):
+            raise RuntimeError(f"klippy ended by itself: {why}") from world.crashed
+        if returned or why == "killed":
             return returned[0] if returned else None
         args["start_reason"] = why
         world.advance(world.now + 1.0)

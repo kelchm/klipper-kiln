@@ -1,5 +1,6 @@
 """What both phases share: random kilns and programs, what must hold, and the check of records."""
 
+import contextlib
 import gc
 import json
 import math
@@ -13,7 +14,6 @@ import time
 import traceback
 from collections import Counter
 from collections.abc import Iterator
-from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from importlib import import_module
 from pathlib import Path
@@ -204,6 +204,8 @@ class Watch:
 
     def _explain(self, now: float, core: Kiln, code: str) -> None:
         self.tell(now, f"fault: {code}")
+        if code == "run_time":  # whatever is broken. The core rounds to whole seconds
+            must(core.elapsed >= core.limit_s - 1, "run_time only at the limit", core.status())
         if self.broken and code in BREAKS[self.broken][0]:
             self.result.faults[code] += 1
             return
@@ -270,6 +272,9 @@ def check_records(folder: Path, expected: dict[int, list[dict[str, Any]]] | None
             must(same, f"both readers agree on the {key}", f"{name}: {web} / {python}"[:2000])
         events = [{k: v for k, v in e.items() if k != "atLeast"} for e in js["events"]]
         must(events == record.events, "both readers agree on the events", name)
+        unsure = [e.get("atLeast", False) for e in js["events"] if e["e"] == "restarted"]
+        python = [not session.gap_known for session in log.sessions[1:]]
+        must(unsure == python, "both readers agree on which gaps are known", name)
         must(_close([js["started"]], [record.started]), "both readers agree on the start", name)
         if expected is not None:
             kept = [
@@ -290,27 +295,21 @@ def _close(a: list[Any], b: list[Any]) -> bool:
 # ---- running one
 
 
-def open_files() -> set[int]:
-    return {int(fd) for fd in os.listdir("/dev/fd")}
-
-
-def left_open(before: set[int]) -> list[str]:
-    """What a scenario forgot to close. Klipper's own C code never closes the pipe of a serial
-    queue, two for every life of klippy, so that is done here: hours of it would run out."""
-    found = []
-    for fd in open_files() - before:
-        try:
-            mode = os.fstat(fd).st_mode
-        except OSError:  # it was the listing itself
-            continue
-        if stat.S_ISFIFO(mode):
-            os.close(fd)
-        else:
-            found.append(f"{fd}: {stat.filemode(mode)}")
+def open_files() -> dict[int, str]:
+    """Each with its kind and mode"""
+    found = {}
+    for fd in map(int, os.listdir("/dev/fd")):
+        with contextlib.suppress(OSError):  # it was the listing itself, closed by now
+            found[fd] = stat.filemode(os.fstat(fd).st_mode)
     return found
 
 
-@contextmanager
+def left_open(before: dict[int, str]) -> list[str]:
+    """What a scenario forgot to close"""
+    return [f"{fd}: {mode}" for fd, mode in open_files().items() if fd not in before]
+
+
+@contextlib.contextmanager
 def alarm(seconds: float) -> Iterator[None]:
     def ring(*args: Any) -> None:
         raise Violation("a scenario never hangs", f"still running after {seconds:.0f} s")
@@ -335,17 +334,18 @@ def _why(e: Exception) -> tuple[str, str]:
 def run_one(phase: str, seed: int, scratch: str | None = None) -> Result:
     """Never raises. Leaves no file, and no open one, behind."""
     result, began = Result(phase, seed), time.monotonic()
-    scenario = import_module(f"sim.soak.{phase}").scenario
-    gc.collect()
-    before = open_files()
+    before = None
     try:
-        folder = tempfile.TemporaryDirectory(prefix=f"{phase}-{seed}-", dir=scratch)
-        with folder, alarm(HANGS_S):
-            scenario(random.Random(f"{phase} {seed}"), Path(folder.name), result)
+        with alarm(HANGS_S):
+            scenario = import_module(f"sim.soak.{phase}").scenario
+            gc.collect()
+            before = open_files()
+            with tempfile.TemporaryDirectory(prefix=f"{phase}-{seed}-", dir=scratch) as folder:
+                scenario(random.Random(f"{phase} {seed}"), Path(folder), result)
     except Exception as e:
         result.failure = _why(e)
     gc.collect()
-    left = left_open(before)
+    left = [] if before is None else left_open(before)
     if left and result.failure is None:
         result.failure = "every file is closed", ", ".join(left)
     result.real_s = time.monotonic() - began

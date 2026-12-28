@@ -39,6 +39,7 @@ class Bench(Run):
         self.hot = False  # the heatsink
         self.kept: dict[int, list[dict[str, Any]]] = defaultdict(list)  # what each record must have
         self.passed_on = 0
+        self.moved: Any = None  # state, segment, fault and actions at the last tick
         label, model = random_kiln(rng)
         plant = Plant(model, rng.choice([22.0, 22.0, rng.uniform(5, 40)]))
         if rng.random() < 0.4:
@@ -74,7 +75,9 @@ class Bench(Run):
         target, duty = kiln.outputs().target_c or None, float(self.on and self.contactor)
         self.recorder.tick(now, believed, target, duty, self.plant.heatsink)
         self.watch.look(now, kiln)
-        if now % 60 == 0:
+        moved = kiln.state, kiln.i, kiln.fault_code, kiln._actions()
+        if moved != self.moved or now % 60 == 0:  # each second would take twice as long
+            self.moved = moved
             self._check()
 
     def _follow(self, now: float) -> None:

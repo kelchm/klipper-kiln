@@ -4,7 +4,9 @@ Needs `mise run klipper`."""
 import hashlib
 import json
 import logging
+import math
 import random
+from collections import deque
 from collections.abc import Callable
 from importlib import import_module
 from pathlib import Path
@@ -29,17 +31,20 @@ from .shared import (
 )
 
 adapter: Any = import_module("extras.kiln.adapter")
+mcu: Any = import_module("mcu")
 publish = adapter.Controller._publish
 # Not taken from the module, or a mistake there would move the check too
 SETTLE_S, MIN_OPEN_S, COOL_C = 1.0, 2.0, 60.0
 # The Expander's 5 s count from when the last command takes effect, 0.1 s after it was sent
 GONE_S = 5.0 + 0.1 + 0.01
+# Klipper sends an SSR command up to 0.3 s ahead, and the one that turns it off comes after that
+LATE_S = 0.5
 READINGS = ("open", "zero", "frozen")  # as `World.tc` has them
 
 
 class World(vsim.World):
-    """Checks the contactor each time it moves. Klipper would catch an exception raised here, so
-    the first problem is kept for the script to raise."""
+    """Checks the contactor and the SSR each time they move. Klipper would catch an exception raised
+    here, so the first problem is kept for the script to raise."""
 
     def __init__(self, watch: Watch) -> None:
         super().__init__()
@@ -48,7 +53,8 @@ class World(vsim.World):
         self.died: float | None = None  # killed with the contactor closed, and it still is
         self.dead: Any = None  # the killed controller. The simulator ends its last loop first
         self.ready = 0.0
-        self.seen = self.change = 0
+        self.ended = -math.inf  # when a firing last stopped heating
+        self.expected: deque[float] = deque(maxlen=20)  # when an SSR that was asked for comes on
         self.fault_at: float | None = None
 
     @property
@@ -61,6 +67,36 @@ class World(vsim.World):
             check()
         except Exception as e:
             self.problem = self.problem or e
+
+    _ssr = 0.0
+
+    @property
+    def ssr(self) -> float:
+        return self._ssr
+
+    @ssr.setter
+    def ssr(self, value: float) -> None:
+        before, self._ssr = self._ssr, value
+        if value and not before:
+            self.attempt(self._energized)
+
+    def sent(self, board: vsim.Board, p: dict[str, Any]) -> None:
+        """Only what is sent in a firing may turn the SSR on, even if it does so just after"""
+        core = self.core
+        if p["#name"] != "queue_digital_out" or not p["on_ticks"] or board.name != "expander":
+            return
+        if board.pins[p["oid"]]["pin"] == "PA0" and core and core.state in HEATING:
+            self.expected.append(board.time_of(p["clock"]))
+
+    def _energized(self) -> None:
+        core, late = self.core, self.now - self.ended
+        what = f"{core.state if core else 'killed'}, {late:.3f} s after the last firing"
+        asked = any(abs(self.now - t) < 0.001 for t in self.expected)
+        must(asked, "the SSR only comes on when a firing asks for it", what)
+        if core and core.state in HEATING:
+            must(self.contactor, "the SSR never comes on with the contactor open")
+        else:
+            must(late <= LATE_S, "the SSR stays off after a firing", what)
 
     def note(self, text: str) -> None:
         super().note(text)
@@ -86,6 +122,8 @@ class World(vsim.World):
             must(off >= SETTLE_S, "the SSR is off for 1 s before the contactor", f"{off:.3f} s")
 
     def killed(self) -> None:
+        if self.watch.heating:
+            self.ended = self.now
         self.watch.restarted()
         self.dead = self.printer.lookup_object("kiln")
         if self.contactor:
@@ -96,15 +134,18 @@ class World(vsim.World):
         must(self.died != died, "the Expander opens the contactor after a kill", "still closed")
 
     def published(self, controller: Any) -> None:
-        """After every tick and command. The whole shape is checked for all that follow an event."""
+        """After every tick and command"""
         if controller is self.dead:
             return
-        status, core, self.seen = controller.status, controller.core, self.seen + 1
+        status, core, heated = controller.status, controller.core, self.watch.heating
         self.watch.look(self.now, core)
-        if status["change"] != self.change or self.seen % 60 == 0:
-            self.change = status["change"]
-            wrong = shapes.mismatches(status, shapes.STATUS)
-            must(not wrong, "every status is as in the contract", wrong)
+        if heated and not self.watch.heating:
+            self.ended = self.now
+        wrong = shapes.mismatches(status, shapes.STATUS)
+        must(not wrong, "every status is as in the contract", wrong)
+        if status["tick_mono_s"] and not self.watch.heating:  # it has the boards by then
+            powered = self.ssr and self.contactor and self.now - self.ended > LATE_S
+            must(not powered, "the SSR goes off after a firing", status)
         fault, state = status["fault"], status["state"]
         must((fault is not None) == (state == FAULT), "fault and state agree", status)
         must(not status["duty"] or status["contactor"], "no power with the contactor open", status)
@@ -130,14 +171,19 @@ class Soak:
         self.lives_since = 0
         self.watch.tell(self.world.now, f"{label} kiln: {model}")
 
+    def check(self) -> None:
+        """A crash of Klipper's main loop is not a kill: the module would just restart after it"""
+        problem = self.world.crashed or self.world.problem
+        if problem:
+            raise problem
+
     # ---- small steps
 
     def wait(self, k: vsim.Session, seconds: float) -> None:
         end = self.world.now + seconds
         while self.world.now < end:
             k.wait(min(10.0, max(0.001, end - self.world.now)))
-            if self.world.problem:
-                raise self.world.problem
+            self.check()
 
     def until(self, k: vsim.Session, done: Callable[[], Any], seconds: float) -> bool:
         end = self.world.now + seconds
@@ -213,7 +259,8 @@ class Soak:
         code, fault = (status["fault"] or {}).get("code"), self.watch.latched
         must(code == fault, "a fault survives a kill", status)
         back, temp = status["interrupted"], status["temp_c"]
-        if self.heating and not back and self.lives_since > 1 and (temp or 0) < COOL_C + 1:
+        cold = temp is not None and temp < COOL_C and status["record"]["id"] is None
+        if self.heating and not back and self.lives_since > 1 and cold:
             # The first restart closed the record of a cold kiln. The notice needs an open one
             kind = "an interrupted firing isn't shown after a second restart of a cold kiln"
             self.result.trips.append((kind, f"record {self.record}, {temp} C"))
@@ -324,16 +371,19 @@ class Soak:
 
 
 class Quiet(logging.Handler):
-    """Klipper's log, of which only a crash in our own code matters"""
+    """Klipper's log. Any exception in it counts, whoever's code it is in"""
 
     def __init__(self) -> None:
         super().__init__(logging.ERROR)
         self.found: list[str] = []
 
     def emit(self, record: logging.LogRecord) -> None:
-        text = self.format(record)
-        if record.exc_info and "/extras/kiln/" in text:
-            self.found.append(text)
+        if record.exc_info and not self._expected(record.exc_info[1]):
+            self.found.append(self.format(record))
+
+    def _expected(self, e: BaseException | None) -> bool:
+        """After a kill the boards have shut down. The module then resets them and tries again"""
+        return isinstance(e, mcu.error) and str(e).endswith("config as it is shutdown")
 
 
 def scenario(rng: random.Random, folder: Path, result: Result) -> None:
@@ -357,12 +407,17 @@ def scenario(rng: random.Random, folder: Path, result: Result) -> None:
             patch.object(adapter.secrets, "randbelow", seeded.randrange),
         ):
             while not vsim.run(world, config, soak.life):
+                soak.check()
                 world.watch.restarted()
                 world.advance(world.now + rng.choice([0.5, 2, 4, 8, rng.uniform(1, 900)]))
+    except Exception:
+        if world.crashed:
+            raise world.crashed from None  # what came after it would only hide it
+        raise
     finally:
         log.handlers = before
-    if world.problem:
-        raise world.problem
+        world.dead = None  # `vsim.WORLD` keeps this world, and so what it holds
+    soak.check()
     if quiet.found:
         raise Violation("no exception in the log", "\n".join(quiet.found)[:3000])
     result.kiln_s = world.now - began

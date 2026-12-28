@@ -1,19 +1,20 @@
 import argparse
 import contextlib
+import math
 import os
 import sys
 import tempfile
 import time
 from collections import Counter, defaultdict
-from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, wait
-from concurrent.futures.process import BrokenProcessPool
-from multiprocessing import get_context
+from multiprocessing.connection import wait
 
 from . import __doc__ as about
-from .shared import Result, replay, run_one
+from .shared import HANGS_S, Result, replay, run_one
+from .workers import Worker
 
 PHASES = ("core", "klippy")
 MOST_FAILURES = 20
+GRACE_S = 30.0  # for the scenarios that still run at the deadline. They take a few seconds
 
 
 def options() -> argparse.Namespace:
@@ -29,8 +30,8 @@ def options() -> argparse.Namespace:
     which.add_argument("--seeds", type=seeds, metavar="A..B", help="these, and B is the last one")
     which.add_argument("--start-seed", type=int, default=1, metavar="N", help="first one (1)")
     limit = parser.add_mutually_exclusive_group()
-    limit.add_argument("--duration", type=float, metavar="SECONDS", help="60 without seeds")
-    limit.add_argument("--minutes", type=float, metavar="M")
+    limit.add_argument("--duration", type=positive, metavar="SECONDS", help="60 without seeds")
+    limit.add_argument("--minutes", type=positive, metavar="M")
     add("--workers", type=int, default=2, metavar="N", help="processes that run scenarios (2)")
     args = parser.parse_args()
     if args.minutes is not None:
@@ -40,6 +41,13 @@ def options() -> argparse.Namespace:
     args.phases = PHASES if args.phase == "all" else (args.phase,)
     args.workers = min(max(1, args.workers), os.cpu_count() or 1)
     return args
+
+
+def positive(text: str) -> float:
+    value = float(text)
+    if not 0 < value < math.inf:
+        raise argparse.ArgumentTypeError(f"must be more than 0, not {text}")
+    return value
 
 
 def seeds(text: str) -> range:
@@ -105,35 +113,38 @@ def one(args: argparse.Namespace, totals: Totals) -> None:
 
 def many(args: argparse.Namespace, totals: Totals, scratch: str) -> None:
     """Each phase goes through its seeds in order. The next one is always for the phase that has
-    had the least time."""
-    end = totals.began + (args.duration or float("inf"))
+    had the least time. After the deadline nothing starts, and what still runs has GRACE_S."""
+    end = totals.began + (math.inf if args.duration is None else args.duration)
     left = {p: iter(args.seeds or range(args.start_seed, 2**62)) for p in args.phases}
     spent = dict.fromkeys(args.phases, 0.0)
-    running: dict[Future[Result], tuple[str, int]] = {}
-    with ProcessPoolExecutor(args.workers, mp_context=get_context("spawn")) as pool:
+    workers = [Worker(scratch) for _ in range(args.workers)]
+
+    def pick() -> tuple[str, int] | None:
+        while left and time.monotonic() < end and len(totals.failures) < MOST_FAILURES:
+            busy = Counter(worker.job[0] for worker in workers if worker.job)
+            phase = min(left, key=lambda p: (busy[p], spent[p]))
+            seed = next(left[phase], None)
+            if seed is not None:
+                return phase, seed
+            del left[phase]
+        return None
+
+    try:
         while True:
-            while left and len(running) < args.workers and time.monotonic() < end:
-                if len(totals.failures) >= MOST_FAILURES:
-                    break
-                busy = Counter(phase for phase, _ in running.values())
-                phase = min(left, key=lambda p: (busy[p], spent[p]))
-                seed = next(left[phase], None)
-                if seed is None:
-                    del left[phase]
-                else:
-                    running[pool.submit(run_one, phase, seed, scratch)] = phase, seed
+            for worker in workers:
+                if worker.job is None and (job := pick()):
+                    worker.give(*job, max(0.0, min(HANGS_S, end - time.monotonic())) + GRACE_S)
+            running = {worker.conn: worker for worker in workers if worker.job}
             if not running:
                 return
-            for future in wait(running, return_when=FIRST_COMPLETED).done:
-                phase, seed = running.pop(future)
-                try:
-                    result = future.result()
-                except BrokenProcessPool as e:
-                    totals.add(Result(phase, seed, failure=("a worker never dies", str(e))))
-                    left.clear()  # the pool can't go on
-                    continue
-                spent[phase] += result.real_s
+            ready = wait(list(running))  # each worker's own timer ends this
+            for worker in (worker for conn, worker in running.items() if conn in ready):
+                result = worker.take()
+                spent[result.phase] += result.real_s
                 totals.add(result)
+    finally:
+        for worker in workers:
+            worker.stop()
 
 
 def main() -> int:
