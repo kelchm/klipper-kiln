@@ -98,3 +98,12 @@ understanding the cause:
 - *Chamber TC invalid* — broken / loose thermocouple wire.
 - *Chamber overtemp* — > 1250°C; investigate before next firing.
 - *SSR heatsink overheat* — > 80°C; let it cool, check fan if installed.
+
+---
+
+## Until the new controller replaces the macros
+
+- **"COMPLETE" does not mean safe to open.** All four firing programs show it with the last setpoint still at 1400–2100°F.
+- **Don't use `KILN_ESTOP` to stop a program.** It doesn't stop the program runner, which turns the heater back on within seconds. Use the front button, **Abort program** or `KILN_ABORT`.
+- **Stay with the kiln during `PID_CALIBRATE`.** It blocks the front button, the abort commands and the fault watchdog until it ends. Mainsail's emergency stop and the breaker still work.
+- **An overshoot does not trip anything below 1250°C (2282°F).** If the SSR fails on, the kiln keeps heating until the program ends, and a manual hold has no end. Check on it during a firing.
