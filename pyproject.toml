@@ -1,0 +1,32 @@
+[project]
+name = "klipper-kiln"
+version = "0.0.0"
+description = "Kiln controller that runs as a module inside stock Klipper"
+requires-python = ">=3.12"
+dependencies = []
+
+[dependency-groups]
+dev = ["mypy", "pytest", "ruff"]
+# What klippy itself imports. Klipper v0.13.0's own list pins versions with no ready-made
+# cffi for Python 3.13, so these are newer. Installed by `mise run klipper`.
+klippy = ["cffi", "greenlet", "jinja2", "markupsafe", "pyserial", "python-can", "setuptools"]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = ["--strict-config", "--strict-markers"]
+filterwarnings = ["error"]
+
+[tool.mypy]
+files = ["kiln", "sim", "tests"]
+strict = true
+
+[tool.ruff]
+line-length = 100
+extend-exclude = ["tools"] # predates this setup
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM", "RUF"]

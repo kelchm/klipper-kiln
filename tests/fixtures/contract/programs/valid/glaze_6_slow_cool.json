@@ -1,0 +1,21 @@
+{
+  "format": 1,
+  "id": "glaze_6_slow_cool",
+  "rev": 3,
+  "name": "SlowCool",
+  "cone": "6",
+  "notes": "Cone 6 with a drop, a hold and a controlled slow cool.\nAn example for tests, not a firing recommendation.",
+  "cool_to_c": null,
+  "segments": [
+    {"rate_c_per_h": 60.0, "target_c": 121.11, "hold_s": 3600, "label": "Preheat"},
+    {"rate_c_per_h": 194.44, "target_c": 1148.89, "hold_s": 900, "label": "Climb and soak"},
+    {
+      "rate_c_per_h": 60.0,
+      "target_c": 1204.44,
+      "hold_s": 600,
+      "label": "Slow approach to cone 6"
+    },
+    {"rate_c_per_h": 500.0, "target_c": 1148.89, "hold_s": 1800, "label": "Drop and hold"},
+    {"rate_c_per_h": 83.33, "target_c": 760.0, "hold_s": 0, "label": "Controlled slow cool"}
+  ]
+}

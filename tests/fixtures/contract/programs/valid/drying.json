@@ -1,0 +1,8 @@
+{
+  "format": 1,
+  "id": "drying",
+  "name": "Drying",
+  "segments": [
+    {"rate_c_per_h": null, "target_c": 93.33}
+  ]
+}

@@ -1,0 +1,61 @@
+{
+  "v": 1,
+  "records": [
+    {
+      "id": 3,
+      "program": null,
+      "name": "Manual",
+      "cone": null,
+      "continues": 2,
+      "outcome": "open",
+      "started": 1798886800,
+      "clock": "unset",
+      "peak": null,
+      "peak_t": null,
+      "heating_s": null,
+      "total_s": null,
+      "on_s": null,
+      "title": "",
+      "cones": [],
+      "exclude": false
+    },
+    {
+      "id": 2,
+      "program": "drying",
+      "name": "Drying",
+      "cone": null,
+      "continues": null,
+      "outcome": "interrupted",
+      "started": 1798886400,
+      "clock": "ntp",
+      "peak": 121.3,
+      "peak_t": 200,
+      "heating_s": 200,
+      "total_s": 500,
+      "on_s": 119,
+      "title": "",
+      "cones": [],
+      "exclude": false
+    },
+    {
+      "id": 1,
+      "program": "drying",
+      "name": "Drying",
+      "cone": null,
+      "continues": null,
+      "outcome": "fault",
+      "started": 1798800000,
+      "clock": "ntp",
+      "peak": 109.3,
+      "peak_t": 170,
+      "heating_s": 171,
+      "total_s": 500,
+      "on_s": 78,
+      "title": "Thermocouple came loose",
+      "cones": [
+        {"shelf": "Middle", "cone": "022", "bend": "standing"}
+      ],
+      "exclude": true
+    }
+  ]
+}

@@ -1,0 +1,773 @@
+{
+  "about": "'given' names the status fixture the kiln is in. 'gcode' is null for web-only commands.",
+  "cases": [
+    {
+      "about": "Start a program from its first segment",
+      "given": "idle",
+      "method": "printer.kiln.start",
+      "params": {"program": "glaze_6_slow_cool", "rev": 3, "expect_change": 52000},
+      "gcode": "KILN_START PROGRAM=glaze_6_slow_cool REV=3 EXPECT_CHANGE=52000",
+      "reply": {"ok": true, "change": 52002, "error": null}
+    },
+    {
+      "about": "Start part way, after an interruption",
+      "given": "interrupted",
+      "method": "printer.kiln.start",
+      "params": {"program": "glaze_6_slow_cool", "segment": 3, "rev": 3, "expect_change": 871300},
+      "gcode": "KILN_START PROGRAM=glaze_6_slow_cool SEGMENT=3 REV=3 EXPECT_CHANGE=871300",
+      "reply": {"ok": true, "change": 871302, "error": null}
+    },
+    {
+      "about": "Start without the optional arguments",
+      "given": "idle",
+      "method": "printer.kiln.start",
+      "params": {"program": "glaze_6_slow_cool"},
+      "gcode": "KILN_START PROGRAM=glaze_6_slow_cool",
+      "reply": {"ok": true, "change": 52002, "error": null}
+    },
+    {
+      "about": "Start from an old view",
+      "given": "idle",
+      "method": "printer.kiln.start",
+      "params": {"program": "glaze_6_slow_cool", "rev": 3, "expect_change": 51999},
+      "gcode": "KILN_START PROGRAM=glaze_6_slow_cool REV=3 EXPECT_CHANGE=51999",
+      "reply": {
+        "ok": false,
+        "change": 52000,
+        "error": {
+          "code": "stale",
+          "text": "The kiln has changed since this was shown, so nothing was done",
+          "problems": []
+        }
+      }
+    },
+    {
+      "about": "The program was edited after it was shown",
+      "given": "idle",
+      "method": "printer.kiln.start",
+      "params": {"program": "glaze_6_slow_cool", "rev": 2, "expect_change": 52000},
+      "gcode": "KILN_START PROGRAM=glaze_6_slow_cool REV=2 EXPECT_CHANGE=52000",
+      "reply": {
+        "ok": false,
+        "change": 52000,
+        "error": {
+          "code": "conflict",
+          "text": "This program was changed since you opened it",
+          "problems": []
+        }
+      }
+    },
+    {
+      "about": "Start while firing",
+      "given": "ramp",
+      "method": "printer.kiln.start",
+      "params": {"program": "glaze_6_slow_cool"},
+      "gcode": "KILN_START PROGRAM=glaze_6_slow_cool",
+      "reply": {
+        "ok": false,
+        "change": 52004,
+        "error": {"code": "refused", "text": "A firing is already running", "problems": []}
+      }
+    },
+    {
+      "about": "Start with a fault latched",
+      "given": "fault",
+      "method": "printer.kiln.start",
+      "params": {"program": "glaze_6_slow_cool"},
+      "gcode": "KILN_START PROGRAM=glaze_6_slow_cool",
+      "reply": {
+        "ok": false,
+        "change": 52005,
+        "error": {"code": "refused", "text": "Clear the fault first", "problems": []}
+      }
+    },
+    {
+      "about": "No such segment",
+      "given": "idle",
+      "method": "printer.kiln.start",
+      "params": {"program": "glaze_6_slow_cool", "segment": 6},
+      "gcode": "KILN_START PROGRAM=glaze_6_slow_cool SEGMENT=6",
+      "reply": {
+        "ok": false,
+        "change": 52000,
+        "error": {"code": "refused", "text": "No segment 6", "problems": []}
+      }
+    },
+    {
+      "about": "Segments count from 1",
+      "given": "idle",
+      "method": "printer.kiln.start",
+      "params": {"program": "glaze_6_slow_cool", "segment": 0},
+      "gcode": "KILN_START PROGRAM=glaze_6_slow_cool SEGMENT=0",
+      "reply": {
+        "ok": false,
+        "change": 52000,
+        "error": {"code": "refused", "text": "No segment 0", "problems": []}
+      }
+    },
+    {
+      "about": "No such program",
+      "given": "idle",
+      "method": "printer.kiln.start",
+      "params": {"program": "raku"},
+      "gcode": "KILN_START PROGRAM=raku",
+      "reply": {
+        "ok": false,
+        "change": 52000,
+        "error": {"code": "not_found", "text": "No program 'raku'", "problems": []}
+      }
+    },
+    {
+      "about": "The program file has problems",
+      "given": "idle",
+      "method": "printer.kiln.start",
+      "params": {"program": "broken"},
+      "gcode": "KILN_START PROGRAM=broken",
+      "reply": {
+        "ok": false,
+        "change": 52000,
+        "error": {
+          "code": "invalid",
+          "text": "This program has problems",
+          "problems": ["Longer than 72 hours"]
+        }
+      }
+    },
+    {
+      "about": "Hold at 200 F for the default 4 hours",
+      "given": "idle",
+      "method": "printer.kiln.manual",
+      "params": {"target_c": 93.33, "expect_change": 52000},
+      "gcode": "KILN_MANUAL TARGET_C=93.33 EXPECT_CHANGE=52000",
+      "reply": {"ok": true, "change": 52002, "error": null}
+    },
+    {
+      "about": "Too hot for a manual hold",
+      "given": "idle",
+      "method": "printer.kiln.manual",
+      "params": {"target_c": 1300.0, "hold_s": 3600},
+      "gcode": "KILN_MANUAL TARGET_C=1300.0 HOLD_S=3600",
+      "reply": {
+        "ok": false,
+        "change": 52000,
+        "error": {"code": "refused", "text": "Target must be 68 to 2246°F", "problems": []}
+      }
+    },
+    {
+      "about": "A misspelled argument",
+      "given": "idle",
+      "method": "printer.kiln.manual",
+      "params": {"target_c": 93.33, "hold": 3600},
+      "gcode": "KILN_MANUAL TARGET_C=93.33 HOLD=3600",
+      "reply": {
+        "ok": false,
+        "change": 52000,
+        "error": {"code": "bad_request", "text": "Unknown argument 'hold'", "problems": []}
+      }
+    },
+    {
+      "about": "Stop",
+      "given": "ramp",
+      "method": "printer.kiln.abort",
+      "params": {},
+      "gcode": "KILN_ABORT",
+      "reply": {"ok": true, "change": 52005, "error": null}
+    },
+    {
+      "about": "Stop is accepted from an old view",
+      "given": "hold",
+      "method": "printer.kiln.abort",
+      "params": {"expect_change": 52001},
+      "gcode": "KILN_ABORT EXPECT_CHANGE=52001",
+      "reply": {"ok": true, "change": 52007, "error": null}
+    },
+    {
+      "about": "Stop with nothing running does nothing",
+      "given": "idle",
+      "method": "printer.kiln.abort",
+      "params": {},
+      "gcode": "KILN_ABORT",
+      "reply": {"ok": true, "change": 52000, "error": null}
+    },
+    {
+      "about": "Pause",
+      "given": "ramp",
+      "method": "printer.kiln.pause",
+      "params": {"expect_change": 52004},
+      "gcode": "KILN_PAUSE EXPECT_CHANGE=52004",
+      "reply": {"ok": true, "change": 52005, "error": null}
+    },
+    {
+      "about": "Pause with nothing running",
+      "given": "idle",
+      "method": "printer.kiln.pause",
+      "params": {"expect_change": 52000},
+      "gcode": "KILN_PAUSE EXPECT_CHANGE=52000",
+      "reply": {
+        "ok": false,
+        "change": 52000,
+        "error": {"code": "refused", "text": "No firing is running", "problems": []}
+      }
+    },
+    {
+      "about": "Resume",
+      "given": "paused",
+      "method": "printer.kiln.resume",
+      "params": {"expect_change": 52005},
+      "gcode": "KILN_RESUME EXPECT_CHANGE=52005",
+      "reply": {"ok": true, "change": 52006, "error": null}
+    },
+    {
+      "about": "Skip to the next segment",
+      "given": "ramp",
+      "method": "printer.kiln.skip",
+      "params": {"expect_change": 52004},
+      "gcode": "KILN_SKIP EXPECT_CHANGE=52004",
+      "reply": {"ok": true, "change": 52006, "error": null}
+    },
+    {
+      "about": "Skip from an old view must not skip the next segment too",
+      "given": "ramp",
+      "method": "printer.kiln.skip",
+      "params": {"expect_change": 52003},
+      "gcode": "KILN_SKIP EXPECT_CHANGE=52003",
+      "reply": {
+        "ok": false,
+        "change": 52004,
+        "error": {
+          "code": "stale",
+          "text": "The kiln has changed since this was shown, so nothing was done",
+          "problems": []
+        }
+      }
+    },
+    {
+      "about": "Hold 10 minutes longer",
+      "given": "levelled_off",
+      "method": "printer.kiln.adjust_hold",
+      "params": {"delta_s": 600, "expect_change": 52010},
+      "gcode": "KILN_ADJUST_HOLD DELTA_S=600 EXPECT_CHANGE=52010",
+      "reply": {"ok": true, "change": 52011, "error": null}
+    },
+    {
+      "about": "Not a number",
+      "given": "hold",
+      "method": "printer.kiln.adjust_hold",
+      "params": {"delta_s": "ten"},
+      "gcode": "KILN_ADJUST_HOLD DELTA_S=ten",
+      "reply": {
+        "ok": false,
+        "change": 52006,
+        "error": {"code": "bad_request", "text": "delta_s must be a number", "problems": []}
+      }
+    },
+    {
+      "about": "From 2100 to 2110 F",
+      "given": "hold",
+      "method": "printer.kiln.adjust_target",
+      "params": {"delta_c": 5.55, "expect_change": 52006},
+      "gcode": "KILN_ADJUST_TARGET DELTA_C=5.55 EXPECT_CHANGE=52006",
+      "reply": {"ok": true, "change": 52007, "error": null}
+    },
+    {
+      "about": "More than 50 C from the program",
+      "given": "hold",
+      "method": "printer.kiln.adjust_target",
+      "params": {"delta_c": 60.0, "expect_change": 52006},
+      "gcode": "KILN_ADJUST_TARGET DELTA_C=60.0 EXPECT_CHANGE=52006",
+      "reply": {
+        "ok": false,
+        "change": 52006,
+        "error": {"code": "refused", "text": "Target must stay between 2010 and 2190°F", "problems": []}
+      }
+    },
+    {
+      "about": "Put away a finished firing",
+      "given": "complete",
+      "method": "printer.kiln.acknowledge",
+      "params": {"expect_change": 52015},
+      "gcode": "KILN_ACKNOWLEDGE EXPECT_CHANGE=52015",
+      "reply": {"ok": true, "change": 52016, "error": null}
+    },
+    {
+      "about": "Put away the interrupted notice",
+      "given": "interrupted",
+      "method": "printer.kiln.acknowledge",
+      "params": {"expect_change": 871300},
+      "gcode": "KILN_ACKNOWLEDGE EXPECT_CHANGE=871300",
+      "reply": {"ok": true, "change": 871301, "error": null}
+    },
+    {
+      "about": "Clear a fault",
+      "given": "fault",
+      "method": "printer.kiln.clear_fault",
+      "params": {"expect_change": 52005},
+      "gcode": "KILN_CLEAR_FAULT EXPECT_CHANGE=52005",
+      "reply": {"ok": true, "change": 52006, "error": null}
+    },
+    {
+      "about": "No fault to clear",
+      "given": "idle",
+      "method": "printer.kiln.clear_fault",
+      "params": {},
+      "gcode": "KILN_CLEAR_FAULT",
+      "reply": {
+        "ok": false,
+        "change": 52000,
+        "error": {"code": "refused", "text": "There is no fault", "problems": []}
+      }
+    },
+    {
+      "about": "Save the longer hold to the program",
+      "given": "hold",
+      "method": "printer.kiln.save_changes",
+      "params": {"expect_change": 52006},
+      "gcode": "KILN_SAVE_CHANGES EXPECT_CHANGE=52006",
+      "reply": {"ok": true, "change": 52006, "error": null, "rev": 4}
+    },
+    {
+      "about": "Nothing to save",
+      "given": "ramp",
+      "method": "printer.kiln.save_changes",
+      "params": {},
+      "gcode": "KILN_SAVE_CHANGES",
+      "reply": {
+        "ok": false,
+        "change": 52004,
+        "error": {"code": "refused", "text": "There are no changes to save", "problems": []}
+      }
+    },
+    {
+      "about": "The program was edited during the firing",
+      "given": "hold",
+      "method": "printer.kiln.save_changes",
+      "params": {"expect_change": 52006},
+      "gcode": "KILN_SAVE_CHANGES EXPECT_CHANGE=52006",
+      "reply": {
+        "ok": false,
+        "change": 52006,
+        "error": {
+          "code": "conflict",
+          "text": "This program was edited since the firing started",
+          "problems": []
+        }
+      }
+    },
+    {
+      "about": "List the programs",
+      "given": "idle",
+      "method": "printer.kiln.programs",
+      "params": {},
+      "gcode": null,
+      "reply": {
+        "ok": true,
+        "change": 52000,
+        "error": null,
+        "programs": [
+          {
+            "id": "glaze_6_slow_cool",
+            "rev": 3,
+            "name": "SlowCool",
+            "cone": "6",
+            "peak_c": 1204.44,
+            "nominal_s": 52529,
+            "segments": 5
+          }
+        ],
+        "bad": [
+          {"id": "broken", "problems": ["Longer than 72 hours"]}
+        ]
+      }
+    },
+    {
+      "about": "Read a program",
+      "given": "idle",
+      "method": "printer.kiln.program_get",
+      "params": {"id": "glaze_6_slow_cool"},
+      "gcode": null,
+      "reply": {
+        "ok": true,
+        "change": 52000,
+        "error": null,
+        "program": {
+          "format": 1,
+          "id": "glaze_6_slow_cool",
+          "rev": 3,
+          "name": "SlowCool",
+          "cone": "6",
+          "notes": "Cone 6 with a drop, a hold and a controlled slow cool.\nAn example for tests, not a firing recommendation.",
+          "cool_to_c": null,
+          "segments": [
+            {"rate_c_per_h": 60.0, "target_c": 121.11, "hold_s": 3600, "label": "Preheat"},
+            {
+              "rate_c_per_h": 194.44,
+              "target_c": 1148.89,
+              "hold_s": 900,
+              "label": "Climb and soak"
+            },
+            {
+              "rate_c_per_h": 60.0,
+              "target_c": 1204.44,
+              "hold_s": 600,
+              "label": "Slow approach to cone 6"
+            },
+            {
+              "rate_c_per_h": 500.0,
+              "target_c": 1148.89,
+              "hold_s": 1800,
+              "label": "Drop and hold"
+            },
+            {
+              "rate_c_per_h": 83.33,
+              "target_c": 760.0,
+              "hold_s": 0,
+              "label": "Controlled slow cool"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "about": "Read a program that is not there",
+      "given": "idle",
+      "method": "printer.kiln.program_get",
+      "params": {"id": "raku"},
+      "gcode": null,
+      "reply": {
+        "ok": false,
+        "change": 52000,
+        "error": {"code": "not_found", "text": "No program 'raku'", "problems": []}
+      }
+    },
+    {
+      "about": "Save a new program: left-out fields are filled in",
+      "given": "idle",
+      "method": "printer.kiln.program_save",
+      "params": {
+        "program": {
+          "format": 1,
+          "id": "drying",
+          "name": "Drying",
+          "segments": [
+            {"rate_c_per_h": null, "target_c": 93.33}
+          ],
+          "rev": 0
+        }
+      },
+      "gcode": null,
+      "reply": {
+        "ok": true,
+        "change": 52000,
+        "error": null,
+        "program": {
+          "format": 1,
+          "id": "drying",
+          "rev": 1,
+          "name": "Drying",
+          "cone": null,
+          "notes": "",
+          "cool_to_c": null,
+          "segments": [
+            {"rate_c_per_h": null, "target_c": 93.33, "hold_s": 0, "label": ""}
+          ]
+        }
+      }
+    },
+    {
+      "about": "Save an edit, even during a firing",
+      "given": "ramp",
+      "method": "printer.kiln.program_save",
+      "params": {
+        "program": {
+          "format": 1,
+          "id": "glaze_6_slow_cool",
+          "rev": 3,
+          "name": "SlowCool",
+          "cone": "6",
+          "notes": "Cone 6 with a drop, a hold and a controlled slow cool.\nAn example for tests, not a firing recommendation.",
+          "cool_to_c": null,
+          "segments": [
+            {"rate_c_per_h": 60.0, "target_c": 121.11, "hold_s": 3600, "label": "Preheat"},
+            {
+              "rate_c_per_h": 194.44,
+              "target_c": 1148.89,
+              "hold_s": 900,
+              "label": "Climb and soak"
+            },
+            {
+              "rate_c_per_h": 60.0,
+              "target_c": 1204.44,
+              "hold_s": 600,
+              "label": "Slow approach to cone 6"
+            },
+            {
+              "rate_c_per_h": 500.0,
+              "target_c": 1148.89,
+              "hold_s": 1800,
+              "label": "Drop and hold"
+            },
+            {
+              "rate_c_per_h": 83.33,
+              "target_c": 760.0,
+              "hold_s": 0,
+              "label": "Controlled slow cool"
+            }
+          ]
+        }
+      },
+      "gcode": null,
+      "reply": {
+        "ok": true,
+        "change": 52004,
+        "error": null,
+        "program": {
+          "format": 1,
+          "id": "glaze_6_slow_cool",
+          "rev": 4,
+          "name": "SlowCool",
+          "cone": "6",
+          "notes": "Cone 6 with a drop, a hold and a controlled slow cool.\nAn example for tests, not a firing recommendation.",
+          "cool_to_c": null,
+          "segments": [
+            {"rate_c_per_h": 60.0, "target_c": 121.11, "hold_s": 3600, "label": "Preheat"},
+            {
+              "rate_c_per_h": 194.44,
+              "target_c": 1148.89,
+              "hold_s": 900,
+              "label": "Climb and soak"
+            },
+            {
+              "rate_c_per_h": 60.0,
+              "target_c": 1204.44,
+              "hold_s": 600,
+              "label": "Slow approach to cone 6"
+            },
+            {
+              "rate_c_per_h": 500.0,
+              "target_c": 1148.89,
+              "hold_s": 1800,
+              "label": "Drop and hold"
+            },
+            {
+              "rate_c_per_h": 83.33,
+              "target_c": 760.0,
+              "hold_s": 0,
+              "label": "Controlled slow cool"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "about": "Save an edit of an old version",
+      "given": "idle",
+      "method": "printer.kiln.program_save",
+      "params": {
+        "program": {
+          "format": 1,
+          "id": "glaze_6_slow_cool",
+          "rev": 2,
+          "name": "SlowCool",
+          "cone": "6",
+          "notes": "Cone 6 with a drop, a hold and a controlled slow cool.\nAn example for tests, not a firing recommendation.",
+          "cool_to_c": null,
+          "segments": [
+            {"rate_c_per_h": 60.0, "target_c": 121.11, "hold_s": 3600, "label": "Preheat"},
+            {
+              "rate_c_per_h": 194.44,
+              "target_c": 1148.89,
+              "hold_s": 900,
+              "label": "Climb and soak"
+            },
+            {
+              "rate_c_per_h": 60.0,
+              "target_c": 1204.44,
+              "hold_s": 600,
+              "label": "Slow approach to cone 6"
+            },
+            {
+              "rate_c_per_h": 500.0,
+              "target_c": 1148.89,
+              "hold_s": 1800,
+              "label": "Drop and hold"
+            },
+            {
+              "rate_c_per_h": 83.33,
+              "target_c": 760.0,
+              "hold_s": 0,
+              "label": "Controlled slow cool"
+            }
+          ]
+        }
+      },
+      "gcode": null,
+      "reply": {
+        "ok": false,
+        "change": 52000,
+        "error": {
+          "code": "conflict",
+          "text": "Changed somewhere else since you opened it",
+          "problems": []
+        }
+      }
+    },
+    {
+      "about": "Save a bad program",
+      "given": "idle",
+      "method": "printer.kiln.program_save",
+      "params": {
+        "program": {"format": 1, "id": "drying", "name": "Drying", "segments": []}
+      },
+      "gcode": null,
+      "reply": {
+        "ok": false,
+        "change": 52000,
+        "error": {
+          "code": "invalid",
+          "text": "This program has problems",
+          "problems": ["A program needs 1 to 20 segments"]
+        }
+      }
+    },
+    {
+      "about": "Delete a program",
+      "given": "idle",
+      "method": "printer.kiln.program_delete",
+      "params": {"id": "glaze_6_slow_cool", "rev": 3},
+      "gcode": null,
+      "reply": {"ok": true, "change": 52000, "error": null}
+    },
+    {
+      "about": "Delete a program that was edited",
+      "given": "idle",
+      "method": "printer.kiln.program_delete",
+      "params": {"id": "glaze_6_slow_cool", "rev": 2},
+      "gcode": null,
+      "reply": {
+        "ok": false,
+        "change": 52000,
+        "error": {
+          "code": "conflict",
+          "text": "Changed somewhere else since you opened it",
+          "problems": []
+        }
+      }
+    },
+    {
+      "about": "First notes on a firing",
+      "given": "idle",
+      "method": "printer.kiln.record_notes",
+      "params": {
+        "id": 42,
+        "rev": 0,
+        "title": "Test tiles",
+        "load": "Two shelves, mostly empty",
+        "notes": "",
+        "started": null,
+        "cones": [
+          {"shelf": "Middle", "cone": "6", "bend": "5"},
+          {"shelf": "Top", "cone": "7", "bend": "standing"}
+        ],
+        "exclude": false
+      },
+      "gcode": null,
+      "reply": {"ok": true, "change": 52000, "error": null, "rev": 1}
+    },
+    {
+      "about": "Notes from an old tab",
+      "given": "idle",
+      "method": "printer.kiln.record_notes",
+      "params": {
+        "id": 42,
+        "rev": 0,
+        "title": "Test tiles",
+        "load": "Two shelves, mostly empty",
+        "notes": "",
+        "started": null,
+        "cones": [
+          {"shelf": "Middle", "cone": "6", "bend": "5"},
+          {"shelf": "Top", "cone": "7", "bend": "standing"}
+        ],
+        "exclude": false
+      },
+      "gcode": null,
+      "reply": {
+        "ok": false,
+        "change": 52000,
+        "error": {
+          "code": "conflict",
+          "text": "Changed somewhere else since you opened it",
+          "problems": []
+        }
+      }
+    },
+    {
+      "about": "Delete a firing",
+      "given": "idle",
+      "method": "printer.kiln.record_delete",
+      "params": {"id": 41},
+      "gcode": null,
+      "reply": {"ok": true, "change": 52000, "error": null}
+    },
+    {
+      "about": "Delete the firing being recorded",
+      "given": "ramp",
+      "method": "printer.kiln.record_delete",
+      "params": {"id": 42},
+      "gcode": null,
+      "reply": {
+        "ok": false,
+        "change": 52004,
+        "error": {"code": "refused", "text": "This firing is still being recorded", "problems": []}
+      }
+    },
+    {
+      "about": "No such firing",
+      "given": "idle",
+      "method": "printer.kiln.record_delete",
+      "params": {"id": 99},
+      "gcode": null,
+      "reply": {
+        "ok": false,
+        "change": 52000,
+        "error": {"code": "not_found", "text": "No firing 99", "problems": []}
+      }
+    },
+    {
+      "about": "A phone sends its time",
+      "given": "idle",
+      "method": "printer.kiln.set_clock",
+      "params": {"unix": 1798801234.5},
+      "gcode": null,
+      "reply": {"ok": true, "change": 52000, "error": null, "clock": "browser"}
+    },
+    {
+      "about": "A phone with the wrong time",
+      "given": "idle",
+      "method": "printer.kiln.set_clock",
+      "params": {"unix": 0},
+      "gcode": null,
+      "reply": {
+        "ok": false,
+        "change": 52000,
+        "error": {"code": "bad_request", "text": "That time can't be right", "problems": []}
+      }
+    },
+    {
+      "about": "A bug in our own code",
+      "given": "idle",
+      "method": "printer.kiln.programs",
+      "params": {},
+      "gcode": null,
+      "reply": {
+        "ok": false,
+        "change": 52000,
+        "error": {
+          "code": "internal",
+          "text": "Something went wrong inside the controller",
+          "problems": []
+        }
+      }
+    }
+  ]
+}
