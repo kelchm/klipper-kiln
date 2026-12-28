@@ -141,6 +141,15 @@ def _parse(path: Path) -> Any:
     return parsed
 
 
+def _rev_in(path: Path) -> int:
+    """The rev in a file that may be bad or missing: then 0"""
+    try:
+        rev = _parse(path).get("rev")
+    except (FileNotFoundError, ValueError):
+        return 0
+    return rev if _whole(rev) else 0
+
+
 class Library:
     """The programs folder. `get`, `list_summary` and `bad` use what was last read. Everything else
     waits for the SD card, so call it outside the control tick, one call at a time."""
@@ -196,8 +205,9 @@ class Library:
             raise ProgramError("conflict", "This program was changed since you opened it")
         return copy.deepcopy(program)
 
-    def save(self, program: dict[str, Any] | Program) -> Program:
-        """`rev` is the one the edit started from, 0 for a new program. Returns it as saved."""
+    def save(self, program: dict[str, Any] | Program, digest: str | None = None) -> Program:
+        """`rev` is the one the edit started from, 0 for a new program. `digest`, if given, must
+        still be the file's too. Returns it as saved."""
         problems = check(program, limits=self.limits)
         if problems:
             raise invalid(problems)
@@ -210,7 +220,10 @@ class Library:
         if problems:
             raise invalid(problems)
         id, sent = str(new["id"]), new["rev"] or 0
-        if sent != self._rev_now(id):
+        now = self._now(id)
+        if sent != (now["rev"] or 0 if now else 0) or (
+            digest is not None and (now is None or digest != _digest(now))
+        ):
             raise ProgramError("conflict", "Changed somewhere else since you opened it")
         new["rev"] = (sent or self._deleted_rev(id)) + 1
         self._write(id, new)
@@ -220,24 +233,34 @@ class Library:
     def save_changes(self, id: str, rev: int, digest: str, segments: list[Segment]) -> Program:
         """Put a firing's plan in its file. `rev` and `digest` are the file's as the firing knows
         it: as started, or as last saved from this firing."""
+        edited = ProgramError("conflict", "This program was edited since the firing started")
         try:
             program = self.load_fresh(id, rev, digest)
         except ProgramError as e:
             if e.code == "not_found":
                 raise ProgramError("not_found", "This program was deleted") from e
-            text = "This program was edited since the firing started"
-            raise ProgramError("conflict", text) from e
+            raise edited from e
         program["segments"] = segments
-        return self.save(program)
+        try:
+            return self.save(program, digest)
+        except ProgramError as e:
+            if e.code == "conflict":
+                raise edited from e
+            raise
 
     def delete(self, id: str, rev: int) -> None:
-        """The file stays as <id>.json.deleted, so it can be renamed back"""
+        """The file stays as <id>.json.deleted, so it can be renamed back. One deleted earlier
+        with a higher rev, as when a bad file is deleted now, stays too, as <id>.json.kept."""
         if not ID.fullmatch(id) or not self._path(id).exists():
             self._forget(id)
             raise not_found(id)
-        if rev != self._rev_now(id):
+        now = self._now(id)
+        if rev != (now["rev"] or 0 if now else 0):
             raise ProgramError("conflict", "Changed somewhere else since you opened it")
-        os.replace(self._path(id), self._deleted_path(id))
+        path, deleted, kept = self._path(id), self._deleted_path(id), self._kept_path(id)
+        if _rev_in(deleted) > max(_rev_in(path), _rev_in(kept)):
+            os.replace(deleted, kept)
+        os.replace(path, deleted)
         self._forget(id)
 
     # ---- inside
@@ -247,6 +270,9 @@ class Library:
 
     def _deleted_path(self, id: str) -> Path:
         return self.folder / f"{id}.json.deleted"
+
+    def _kept_path(self, id: str) -> Path:
+        return self.folder / f"{id}.json.kept"
 
     def _read(self, id: str) -> Program:
         try:
@@ -273,20 +299,16 @@ class Library:
         self._remember(id, program)
         return program
 
-    def _rev_now(self, id: str) -> int:
-        """0 if there is no file, or a bad one, so that it can be replaced"""
+    def _now(self, id: str) -> Program | None:
+        """None if there is no file, or a bad one, so that it can be replaced"""
         try:
-            return self._reread(id)["rev"] or 0
+            return self._reread(id)
         except ProgramError:
-            return 0
+            return None
 
     def _deleted_rev(self, id: str) -> int:
         """So that deleting and creating again never uses a rev twice"""
-        try:
-            rev = _parse(self._deleted_path(id)).get("rev")
-        except (FileNotFoundError, ValueError):
-            return 0
-        return rev if _whole(rev) else 0
+        return max(_rev_in(self._deleted_path(id)), _rev_in(self._kept_path(id)))
 
     def _write(self, id: str, program: Program) -> None:
         self.folder.mkdir(parents=True, exist_ok=True)

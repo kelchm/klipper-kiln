@@ -128,7 +128,18 @@ def test_nominal_time() -> None:
     plan = [seg(100, 120, 60), seg(None, 220), seg(100, 120, 10)]
     assert nominal_s(plan) == 3600 + 60 + 1800 + 3600 + 10
     assert nominal_s(plan, 3, 220) == 3610
-    assert nominal_s(plan, 1, 500) == 60 + (500 - 120) * 36 + 10  # already past two targets
+    # Too hot for the first hold: cools to it at 200 C/h, and climbs from there
+    assert nominal_s(plan, 1, 500) == (500 - 120) * 18 + 60 + 1800 + 3600 + 10
+    # Nothing to do in segment 1 or 2 without a hold, so segment 3 cools from 500
+    assert nominal_s([seg(100, 120), *plan[1:]], 1, 500) == (500 - 120) * 36 + 10
+
+
+def test_nominal_time_of_a_cool_that_is_already_over() -> None:
+    plan = [seg(None, 1200), seg(1, 1199)]
+    assert nominal_s(plan, 2, 20) == 0  # not 1179 hours
+    assert nominal_s(plan, 2, 1200) == 3600
+    plan = [seg(None, 220), seg(50, 120, 60)]
+    assert nominal_s(plan, 2, 20) == 7200 + 60  # climbs back for the hold, at the segment's rate
 
 
 def test_digest_matches_the_fixtures() -> None:
@@ -250,6 +261,70 @@ def test_deleting_and_creating_again_never_reuses_a_rev(tmp_path: Path) -> None:
     assert again["rev"] == 3
     library.delete("a", 3)
     assert library.save(SMALL)["rev"] == 4
+
+
+@pytest.mark.parametrize("bad", ["x", '{"rev": 1}'])
+def test_deleting_a_bad_file_keeps_the_rev_of_the_good_one(tmp_path: Path, bad: str) -> None:
+    library = Library(tmp_path)
+    good = library.save(library.save(library.save(SMALL)))
+    library.delete("a", 3)
+    for text in (bad, "y"):  # the second must not push the good one out either
+        (tmp_path / "a.json").write_text(text)
+        library.reload()
+        library.delete("a", 0)
+        assert library.list_bad() == []
+        assert (tmp_path / "a.json.deleted").read_text() == text  # can be renamed back
+        assert json.loads((tmp_path / "a.json.kept").read_text("utf-8")) == good
+    assert Library(tmp_path).save(SMALL)["rev"] == 4
+    library.delete("a", 4)
+    (tmp_path / "a.json").write_text(bad)
+    library.delete("a", 0)
+    assert library.save(SMALL)["rev"] == 5
+
+
+def test_deleting_a_bad_file_with_a_higher_rev(tmp_path: Path) -> None:
+    library = Library(tmp_path)
+    library.save(SMALL)
+    library.delete("a", 1)
+    write(tmp_path, SMALL | {"rev": 9, "cone": "66"})
+    library.delete("a", 0)
+    assert [p.name for p in tmp_path.iterdir()] == ["a.json.deleted"]
+    assert library.save(SMALL)["rev"] == 10
+
+
+@pytest.mark.parametrize("change", [{"cone": "6"}, None])
+def test_saving_changes_sees_an_edit_made_meanwhile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: dict[str, Any] | None
+) -> None:
+    """After its first look at the file, and with the same rev, so only the digest tells"""
+    library = Library(tmp_path)
+    write(tmp_path, SMALL)  # rev 0, which a missing file counts as too
+    program = library.load_fresh("a")
+    first_look = library.load_fresh
+
+    def edited_after(*args: Any) -> Any:
+        found = first_look(*args)
+        if change is None:
+            (tmp_path / "a.json").unlink()
+        else:
+            write(tmp_path, SMALL | change)
+        return found
+
+    monkeypatch.setattr(library, "load_fresh", edited_after)
+    with error("conflict", "This program was edited since the firing started"):
+        library.save_changes("a", 0, digest(program), [seg(None, 200)])
+    if change is None:
+        assert not (tmp_path / "a.json").exists()
+    else:
+        assert json.loads((tmp_path / "a.json").read_text("utf-8")) == SMALL | change
+
+
+def test_saving_changes_still_reports_a_bad_plan(tmp_path: Path) -> None:
+    library = Library(tmp_path)
+    saved = library.save(SMALL)
+    with error("invalid", "This program has problems") as e:
+        library.save_changes("a", 1, digest(saved), [seg(None, 20, 86400)] * 4)
+    assert e.value.problems == ["Longer than 72 hours"]
 
 
 @pytest.mark.parametrize("left", ["x", "[]", '{"rev": true}', '{"rev": -4}', '{"rev": "9"}'])

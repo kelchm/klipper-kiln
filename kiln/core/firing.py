@@ -130,14 +130,19 @@ def cools(segments: list[Segment], i: int) -> bool:
 
 
 def nominal_s(segments: list[Segment], start_segment: int = 1, start_c: float = 20.0) -> float:
-    """How long the heating takes if the kiln keeps up. Full speed is counted as 200 C/h."""
+    """How long the heating takes if the kiln keeps up. Full speed is counted as 200 C/h. Goes
+    through the segments as `_enter` does."""
     total, at = 0.0, start_c
     for i in range(start_segment - 1, len(segments)):
-        s = segments[i]
-        if s["target_c"] > at or cools(segments, i):
-            total += abs(s["target_c"] - at) / (s["rate_c_per_h"] or 200.0) * 3600
-            at = s["target_c"]
-        total += s["hold_s"]
+        s, cooling = segments[i], cools(segments, i)
+        target, rate = s["target_c"], s["rate_c_per_h"] or 200.0
+        past = target >= at if cooling else target <= at
+        if past and not s["hold_s"]:
+            continue  # nothing to do
+        if past and not cooling:
+            rate = 200.0  # too hot for a heating segment: it just cools
+        total += abs(target - at) / rate * 3600 + s["hold_s"]
+        at = target
     return total
 
 
@@ -156,6 +161,10 @@ class Kiln:
         self.temp: float | None = None  # last good reading
         self.good_t = 0.0  # and when it came
         self.jumped = False  # a reading since then was thrown away as a jump
+        # Kept from one firing to the next, or clearing a fault would hide a cause still there
+        self.same_since = 0.0  # when the reading last changed
+        self.frozen = fault is not None and fault[0] == "frozen"  # until it changes
+        self.heatsink: float | None = None  # last reading
         self._events: list[Event] = []
         self._fault: tuple[str, str] | None = None
         self._clear()
@@ -173,6 +182,7 @@ class Kiln:
         self.i = 0  # current segment, from 0. Everything outside counts from 1
         self.start_segment: int | None = None
         self.start_c: float | None = None
+        self.started_change: int | None = None  # the `started` event's, so it names this firing
         self.segment_start_c: float | None = None
         self.peak: float | None = None
         self.outcome: str | None = None  # finished, aborted or fault: the first one
@@ -184,9 +194,8 @@ class Kiln:
         self.elapsed = self.held = self.paused_s = self.unused_s = 0.0
         self.limit_s = 0
         # Checks
-        self.allowed = 0.0
+        self.cool_allow = 0.0
         self.over_since: float | None = None
-        self.same_since: float | None = None
         self.trend: list[float] = []
         self.trend_dir, self.trend_t = 0, 0.0
         self.heatsink_warned = False
@@ -215,13 +224,22 @@ class Kiln:
         self.now = now
         before = self.temp
         temp = self._believe(now, temp_c)
+        if heatsink_c is not None and not math.isnan(heatsink_c):
+            self.heatsink = heatsink_c
+        if temp is None:
+            pass
+        elif temp != before:
+            self.same_since = now
+            self.frozen = self.frozen and before is None  # the first reading is not a change
+        elif now - self.same_since >= self.limits.frozen_s:
+            self.frozen = True
         if temp is not None and self.peak is not None:
             self.peak = max(self.peak, temp)
         if self.state in HEATING:
             self.elapsed += dt
             self.unused_s += dt  # ticks without a reading are made up at the next one
             step = min(self.unused_s, self.limits.max_step_s)
-            code = self._check(now, step, temp, before, heatsink_c)
+            code = self._check(now, step, temp, heatsink_c)
             if code:
                 self.fault(code, FAULTS[code])
             elif temp is not None:
@@ -286,7 +304,8 @@ class Kiln:
 
     def _ramp(self, dt: float, temp: float) -> None:
         """Move the setpoint at the segment's rate, but never far ahead of the kiln"""
-        goal, old, lead = self._goal(), self.setpoint, self.limits.holdback_c
+        goal, old = self._goal(), self.setpoint
+        lead, near = self.limits.holdback_c, self.limits.arrive_c
         rate = self.plan[self.i]["rate_c_per_h"]
         if self.falling and not cools(self.plan, self.i):
             rate = None  # hotter than a heating segment wants: just let it cool
@@ -294,11 +313,13 @@ class Kiln:
         if self.falling:
             want = max(goal, old - step)
             self.setpoint = max(goal, min(old, max(want, temp - lead)))
-            there = temp <= goal + self.limits.arrive_c
+            there = temp <= goal + near
         else:
             want = min(goal, old + step)
             self.setpoint = min(goal, max(old, min(want, temp + lead)))
-            there = temp >= goal - self.limits.arrive_c
+            there = temp >= goal - near
+        if self.plan[self.i]["hold_s"]:  # a hold starts at temperature, not somewhere past it
+            there = abs(temp - goal) <= near
         arrived = self.setpoint == goal
         self.waiting = abs(self.setpoint - want) > 1e-6 or (arrived and not there)
         if arrived and there:
@@ -359,7 +380,6 @@ class Kiln:
         now: float,
         dt: float,
         temp: float | None,
-        before: float | None,
         heatsink: float | None,
     ) -> str | None:
         lim = self.limits
@@ -374,9 +394,7 @@ class Kiln:
                 return "jumped" if self.jumped else "no_reading"
         elif temp > lim.max_c:
             return "too_hot"
-        elif temp != before or self.same_since is None:
-            self.same_since = now
-        elif now - self.same_since >= lim.frozen_s:
+        elif self.frozen:
             return "frozen"
         if round(self.elapsed) >= self.limit_s:
             return "run_time"
@@ -387,12 +405,12 @@ class Kiln:
     def _check_over(self, now: float, dt: float, temp: float) -> str | None:
         """Hotter than the setpoint, or, while the kiln comes down to it, than a level that follows
         the kiln down with a 15 min lag. Then opening the lid for a moment doesn't look like
-        heating afterwards."""
-        allowed = max(self.allowed, self.setpoint)
-        if temp < allowed:
-            allowed += (temp - allowed) * min(1.0, dt / 900)
-        self.allowed = max(allowed, self.setpoint)
-        if temp <= self.allowed + self.limits.over_c:
+        heating afterwards. That level only rises to where the kiln has been while asked to: not
+        to a setpoint it never reached, nor after a kiln that heats by itself."""
+        if temp < self.cool_allow:
+            self.cool_allow += (temp - self.cool_allow) * min(1.0, dt / 900)
+        self.cool_allow = max(self.cool_allow, min(temp, self.setpoint))
+        if temp <= max(self.setpoint, self.cool_allow) + self.limits.over_c:
             self.over_since = None
         elif self.over_since is None:
             self.over_since = now
@@ -423,8 +441,8 @@ class Kiln:
             return "not_cooling" if stuck else None
         if gain < -lim.falling_c and lately < 0:
             return "not_heating"
-        if self.state == RAMP and self.falling:
-            return None
+        if self.state == RAMP and self.falling and self.setpoint > self._goal():
+            return None  # behind a cool that is still going on
         if gain < lim.level_c_per_h * hours and lately < lim.level_c_per_h * 5 / 60:
             if temp <= lim.proven_c:
                 return "not_heating"
@@ -452,6 +470,13 @@ class Kiln:
             raise Refused("Clear the fault first")
         if not self._valid():
             raise Refused("No thermocouple reading")
+        assert self.temp is not None
+        if self.frozen:
+            raise Refused("Thermocouple reading is stuck")
+        if self.temp > self.limits.max_c:
+            raise Refused("Kiln over its limit")
+        if self.heatsink is not None and self.heatsink > self.limits.heatsink_max_c:
+            raise Refused("SSR heatsink too hot")
 
     def _need_firing(self) -> None:
         if self.state not in HEATING:
@@ -473,8 +498,9 @@ class Kiln:
         self.start_c, self.peak = round(self.temp, 1), self.temp
         self.limit_s = round(3 * 3600 + 1.5 * nominal_s(self.plan, segment, self.start_c))
         self.state, self.setpoint = RAMP, self._here()
-        self.allowed = max(self.temp, self.setpoint)
+        self.cool_allow = self.temp
         self._emit("started", program=program["id"], name=program["name"], rev=self.rev)
+        self.started_change = self.change
         self._enter(self.i)
 
     def manual(self, target_c: float, hold_s: float | None = None) -> None:
@@ -555,6 +581,9 @@ class Kiln:
         self.limit_s += max(0, new - self.longest[self.i])
         self.longest[self.i] = max(self.longest[self.i], new)
         self._emit("adjusted", what="hold_s", old=old, new=new, plan=self._plan())
+        if self.state == HOLD and self.held >= new:  # over now, even if paused
+            self.paused = False
+            self._next()
 
     def adjust_target(self, delta_c: float) -> None:
         self._need_firing()
@@ -581,16 +610,28 @@ class Kiln:
             return lo, hi  # a manual hold can go anywhere
         started = self.program["segments"][self.i]["target_c"]
         lo, hi = max(lo, started - self.limits.nudge_c), min(hi, started + self.limits.nudge_c)
-        if self.state == RAMP and self.level is None:  # a ramp can't be turned round
+        if self.state == RAMP:  # a ramp can't be turned round
             if self.falling:
                 hi = min(hi, self.setpoint)
             else:
                 lo = max(lo, self.setpoint)
+        if lo > hi:  # cooling to a level far below the target: no other target is possible
+            lo = hi = self.plan[self.i]["target_c"]
         return round(lo, 2), round(hi, 2)
 
-    def mark_saved(self, new_rev: int, segments: list[Segment] | None = None) -> None:
-        """The plan is now in the program file. Pass the segments that were written if the plan
-        could have changed since."""
+    def mark_saved(
+        self,
+        new_rev: int,
+        segments: list[Segment] | None = None,
+        started_change: int | None = None,
+    ) -> None:
+        """The plan is now in the program file. If anything could have happened since the save
+        began, pass the segments that were written, and `started_change` as it was then: a save
+        that belongs to an earlier firing is ignored, and a manual hold has no file."""
+        if self.program is None or self.program["id"] is None:
+            return
+        if started_change not in (None, self.started_change):
+            return
         self.rev = new_rev
         self.saved = self._plan() if segments is None else copy.deepcopy(segments)
 

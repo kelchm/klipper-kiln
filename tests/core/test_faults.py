@@ -206,6 +206,57 @@ def test_welded_ssr_after_a_long_cool_is_judged_from_there() -> None:
     assert run.plant.thermocouple < 690
 
 
+def test_welded_ssr_at_100_degrees_is_caught_fast() -> None:
+    """There is no lowest temperature for this check"""
+    run = at(100)
+    run.kiln.start(program(seg(None, 100, 6 * 3600)))
+    run.wait(300)
+    run.plant.leak = 1.0
+    assert trip(run, "over_setpoint", 3600) < 300
+
+
+@pytest.mark.parametrize("kiln", KILNS)
+def test_flat_out_to_200_fahrenheit_from_cold(kiln: str) -> None:
+    """Expected: the two strongest kilns overshoot by over 30 C for more than a minute"""
+    run = at(22, kiln)
+    run.kiln.manual(93.33)
+    if kiln in ("strong", "stronger"):
+        trip(run, "over_setpoint", 900)
+    else:
+        run.heat()
+        assert run.kiln.outcome == "finished", run.kiln.status()
+
+
+@pytest.mark.parametrize(("manual", "up"), [(False, 50), (True, 600)])
+def test_welded_ssr_after_a_target_raised_for_a_moment(manual: bool, up: float) -> None:
+    """The kiln never got there, so nothing up there is allowed afterwards"""
+    run = at(600)
+    if manual:
+        run.kiln.manual(600, 6 * 3600)
+    else:
+        run.kiln.start(program(seg(None, 600, 6 * 3600)))
+    run.wait(300)
+    run.plant.leak = 1.0
+    run.kiln.adjust_target(up)
+    run.wait(3)
+    run.kiln.adjust_target(-up)
+    assert run.kiln.cool_allow < 610
+    assert trip(run, "over_setpoint", 1800) < 1200
+    assert run.plant.thermocouple < 650
+
+
+def test_target_lowered_from_where_the_kiln_has_been() -> None:
+    """Cooling from a temperature really reached is no fault"""
+    run = at(600)
+    run.kiln.manual(600, 3600)
+    run.wait(60)
+    run.kiln.adjust_target(200)
+    run.until(lambda k: not k.waiting and k.setpoint == 800)
+    run.kiln.adjust_target(-200)
+    run.heat()
+    assert run.kiln.outcome == "finished", run.kiln.status()
+
+
 def test_kiln_that_will_not_cool() -> None:
     """Known failure: the old runner waited for ever with the contactor closed"""
     run = at(1000, soak_s=3600)
@@ -243,6 +294,18 @@ def test_dead_element_from_cold() -> None:
     run.plant.dead = True
     run.kiln.start(program(seg(33.33, 93.33, 21600)))
     trip(run, "not_heating", 5000)
+
+
+def test_dead_element_at_the_end_of_a_cool() -> None:
+    """Too cold for the hold to start, so the cool isn't over, but it isn't going on either"""
+    kiln = Kiln()
+    kiln.tick(0, 620)
+    kiln.start(program(seg(None, 700), seg(100, 600, 3600)), 2)
+    for t in range(1, 7200):  # 10 C too cold before the cool ends, losing 4 C/h
+        kiln.tick(t, max(590.0, 620 - t / 2) - t / 1000 + 0.01 * (t % 2))
+        if kiln.state not in HEATING:
+            break
+    assert kiln.status()["fault"]["code"] == "not_heating"
 
 
 def test_dead_element_while_levelled_off() -> None:
@@ -302,6 +365,103 @@ def test_heatsink_limits(heatsink: float, warned: int, state: str) -> None:
     kiln.tick(2, 900.2, heatsink)
     assert [e["event"] for e in kiln.drain_events()].count("warning") == warned
     assert kiln.state == state
+
+
+@pytest.mark.parametrize(
+    ("code", "text"),
+    [
+        ("frozen", "Thermocouple reading is stuck"),
+        ("too_hot", "Kiln over its limit"),
+        ("heatsink", "SSR heatsink too hot"),
+    ],
+)
+def test_no_heat_after_clearing_a_fault_whose_cause_is_still_there(code: str, text: str) -> None:
+    kiln, now = Kiln(), 0.0
+
+    def tick(temp: float | None, heatsink: float | None = 40) -> None:
+        nonlocal now
+        now += 1
+        kiln.tick(now, temp, heatsink)
+
+    def refused() -> None:
+        """Straight after the command, with no tick in between"""
+        commands: list[Callable[[], None]] = [
+            lambda: kiln.start(program(seg(None, 1200))),
+            lambda: kiln.manual(1200),
+        ]
+        for begin in commands:
+            with pytest.raises(Refused) as e:
+                begin()
+            assert str(e.value) == text
+            assert kiln.outputs() == Outputs(0.0, False)
+
+    def bad() -> None:
+        if code == "heatsink":
+            tick(1220 + now % 2, 95)
+        else:
+            tick(1251 + now % 2 if code == "too_hot" else 1220)
+
+    tick(1220)
+    kiln.manual(1220)
+    if code == "too_hot":
+        tick(1240)
+    while kiln.state in HEATING:
+        bad()
+    assert kiln.status()["fault"]["code"] == code
+    kiln.clear_fault()
+    refused()
+    for _ in range(300):  # nor does waiting help
+        bad()
+    refused()
+    tick(None, None)  # and no news is not good news
+    refused()
+
+    tick(1219.5)
+    kiln.manual(1200)
+    assert kiln.outputs().contactor
+    tick(1219.6)
+    assert kiln.state in HEATING
+
+
+def test_a_reading_already_stuck_before_the_start() -> None:
+    kiln = Kiln()
+    for t in range(121):
+        kiln.tick(t, 21.0)
+    with pytest.raises(Refused, match="Thermocouple reading is stuck"):
+        kiln.manual(500)
+    # Not refused yet, but the time before the start counts
+    kiln = Kiln()
+    for t in range(100):
+        kiln.tick(t, 21.0)
+    kiln.manual(500)
+    while kiln.state in HEATING:
+        t += 1
+        kiln.tick(t, 21.0)
+    assert (kiln.status()["fault"]["code"], t) == ("frozen", 120)
+
+
+def test_a_stuck_reading_is_remembered_with_its_fault() -> None:
+    """After a restart the first reading may be the same stuck one"""
+    kiln = Kiln(fault=("frozen", FAULTS["frozen"]))
+    kiln.tick(0, 600)
+    kiln.tick(1, 600)
+    kiln.clear_fault()
+    with pytest.raises(Refused, match="Thermocouple reading is stuck"):
+        kiln.manual(500)
+    kiln.tick(2, 600.1)
+    kiln.manual(500)
+
+
+def test_simulated_heater_repeats_the_last_reading() -> None:
+    """As Klipper's does. A missing reading is not a cold kiln."""
+    run = at(1000, soak_s=3600)
+    run.kiln.start(program(seg(None, 1000), seg(None, 700)), 2)
+    run.wait(60)
+    assert not run.on
+    run.sensor = open_circuit
+    for _ in range(4):
+        run.tick()
+        assert run.kiln.state == "ramp" and not run.on
 
 
 def test_run_time() -> None:

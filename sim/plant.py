@@ -137,6 +137,7 @@ class Run:
         self.now = 1000.0
         self.sensor: Sensor | None = None
         self.on = self.contactor = False
+        self.seen = 0.0  # the heater control's reading. Klipper repeats the last good one
         self.contactor_changes = 0
         self.events: list[dict[str, Any]] = []
         self.log: list[tuple[float, float, float, str, int]] = []  # every 10 s while heating
@@ -155,13 +156,14 @@ class Run:
         out = k.outputs()
         assert out.contactor == (k.state in HEATING) == (out.target_c > 0)
         assert out.target_c <= k.limits.max_target_c
-        seen = reading or 0.0
+        if reading is not None:
+            self.seen = reading
         if not out.target_c:
             self.on = False
         elif self.on:
-            self.on = seen < out.target_c + 0.5
+            self.on = self.seen < out.target_c + 0.5
         else:
-            self.on = seen <= out.target_c - 0.5
+            self.on = self.seen <= out.target_c - 0.5
         self.contactor_changes += out.contactor != self.contactor
         self.contactor = out.contactor
         self.plant.step(float(self.on), out.contactor)

@@ -152,6 +152,32 @@ def test_hold_counts_only_within_5_degrees() -> None:
         assert kiln.waiting == (not counts)
 
 
+def test_a_hold_starts_only_at_temperature() -> None:
+    """Not somewhere above it on the way up, or below it on the way down"""
+    kiln = Kiln()
+    kiln.tick(0, 600)
+    kiln.start(program(seg(3000, 610, 60), seg(3000, 580, 60)))
+    kiln.drain_events()
+    for t, temp in enumerate([605, 612, 620, 616, 615.1], 1):
+        kiln.tick(t * 5, temp)
+    assert kiln.setpoint == 610
+    assert (kiln.state, kiln.waiting, kiln.drain_events()) == ("ramp", True, [])
+    kiln.tick(26, 615)
+    (event,) = kiln.drain_events()
+    assert (event["event"], event["temp_c"]) == ("hold_started", 615)
+
+    kiln.skip()
+    kiln.drain_events()
+    for t, temp in enumerate([600, 585.1, 570, 565, 574.9], 6):
+        kiln.tick(t * 5, temp)
+    for t in range(51, 65):
+        kiln.tick(t, 574 + 0.01 * (t % 2))
+    assert kiln.setpoint == 580
+    assert (kiln.state, kiln.waiting, kiln.drain_events()) == ("ramp", True, [])
+    kiln.tick(65, 575)
+    assert [e["event"] for e in kiln.drain_events()] == ["hold_started"]
+
+
 def test_hold_waits_out_a_loss_of_power() -> None:
     run = at(600)
     run.kiln.start(program(seg(None, 600, 3600)))
@@ -235,13 +261,26 @@ def test_start_from_any_segment_at_any_temperature(temp: float, segment: int) ->
     else:  # a cool that is already over: no heat at all
         assert (segment, k["outcome"]) == (5, "finished") and temp < 760
     run.heat()
-    if segment == 1 and temp >= 900:
-        # Known limit: cooling to the preheat and climbing back is not in the nominal time
-        assert run.kiln.status()["fault"]["code"] == "run_time"
-    else:
-        assert run.kiln.outcome == "finished", run.kiln.status()
+    assert run.kiln.outcome == "finished", run.kiln.status()
     for _, seen, setpoint, state, _ in run.log:
         assert state == "hold" or abs(setpoint - seen) < 15.5
+
+
+@pytest.mark.parametrize("kiln", ["strong", "stronger", "marginal"])
+@pytest.mark.parametrize("id", FIRINGS)
+def test_a_hot_restart_has_time_to_cool_and_climb_back(id: str, kiln: str) -> None:
+    run = at(900, kiln, soak_s=7200)
+    run.kiln.start(LIBRARY.get(id))
+    run.heat()
+    assert run.kiln.outcome == "finished", run.kiln.status()["fault"]
+
+
+def test_a_cool_that_is_already_over_adds_no_time() -> None:
+    kiln = Kiln()
+    kiln.tick(0, 20)
+    kiln.start(program(seg(None, 1200), seg(1, 1199), seg(100, 1210)), 2)
+    assert kiln.i == 2
+    assert kiln.limit_s == 10800 + 1.5 * 11.9 * 3600  # not 73 days
 
 
 def test_a_kiln_too_hot_for_its_segment_cools_before_the_hold() -> None:
@@ -391,6 +430,41 @@ def test_longer_and_shorter_hold() -> None:
     assert run.kiln.outcome == "finished"
 
 
+@pytest.mark.parametrize("last", [True, False])
+@pytest.mark.parametrize("paused", [True, False])
+def test_shortening_a_hold_to_the_time_served_ends_it_at_once(last: bool, paused: bool) -> None:
+    """Even in a pause, and with no tick in between"""
+    run = at(600)
+    run.kiln.start(program(seg(None, 600, 3600), *([] if last else [seg(60, 700, 60)])))
+    run.until(lambda k: k.held > 100)
+    if paused:
+        run.kiln.pause()
+        run.wait(60)
+    run.kiln.drain_events()
+    run.kiln.adjust_hold(-9999)
+    k = check_status(run.kiln)
+    names = [e["event"] for e in run.kiln.drain_events()]
+    assert not k["paused"] and k["changed"]
+    if last:
+        assert run.kiln.outputs() == Outputs(0.0, False)
+        assert (k["state"], k["outcome"]) == ("cooling", "finished")
+        assert names == ["adjusted", "heating_done"]
+    else:
+        assert (k["segment"], k["state"]) == (2, "ramp")
+        assert names == ["adjusted", "segment_started"]
+        run.heat()
+        assert run.kiln.outcome == "finished"
+
+
+def test_a_paused_hold_with_time_left_stays_paused() -> None:
+    run = at(600)
+    run.kiln.start(program(seg(None, 600, 3600)))
+    run.until(lambda k: k.held > 100)
+    run.kiln.pause()
+    run.kiln.adjust_hold(-3000)
+    assert check_status(run.kiln)["paused"]
+
+
 def test_hold_stays_within_24_hours_and_whole_seconds() -> None:
     run = firing()
     run.kiln.adjust_hold(1e9)
@@ -474,6 +548,40 @@ def test_target_stays_near_the_program_and_never_turns_a_ramp() -> None:
     run.kiln.adjust_target(-20)
     run.heat()
     assert run.plant.thermocouple == pytest.approx(880, abs=3)
+
+
+def test_a_cool_after_levelling_off_is_not_turned_round() -> None:
+    """The next segment keeps the level, which must not lift the rule"""
+    kiln = Kiln()
+    kiln.tick(0, 900)
+    kiln.start(program(seg(None, 1200, 60), seg(10, 880, 60)))
+    t = 0
+    while kiln.i == 0:
+        t += 1
+        kiln.tick(t, 900 + 0.01 * (t % 2))
+    kiln.tick(t + 1, 900.5)
+    k = check_status(kiln)
+    assert k["cooling_ramp"] and kiln.level == pytest.approx(900, abs=0.1)
+    assert k["target_range_c"] == [830, k["setpoint_c"]]
+    with pytest.raises(Refused):
+        kiln.adjust_target(40)
+    kiln.adjust_target(10)
+    assert check_status(kiln)["cooling_ramp"]
+
+
+def test_cooling_to_a_level_far_below_the_target() -> None:
+    """Nothing is both within 50 C of the program and below the setpoint"""
+    kiln = Kiln()
+    kiln.tick(0, 900)
+    kiln.start(program(seg(None, 1200, 60), seg(None, 1190, 60)))
+    t = 0
+    while kiln.level is None:
+        t += 1
+        kiln.tick(t, 900 + 0.01 * (t % 2))
+    kiln.tick(t + 1, 920)
+    kiln.skip()
+    k = check_status(kiln)
+    assert k["cooling_ramp"] and k["target_range_c"] == [1190, 1190]
 
 
 def test_target_never_goes_above_1230() -> None:
@@ -731,6 +839,31 @@ def test_saving_the_changes(tmp_path: Path) -> None:
     library.delete("bisque_06", 2)
     with pytest.raises(ProgramError, match="This program was deleted"):
         library.save_changes("bisque_06", 2, digest(file), k.status()["plan"])
+
+
+def test_a_late_save_never_marks_another_firing() -> None:
+    run = at(600)
+    k = run.kiln
+    k.start(program(seg(None, 600, 600)))
+    old = k.started_change
+    assert old == run.named("started")[0]["change"]
+    k.adjust_hold(60)
+    written = k.status()["plan"]
+    k.abort("web")
+    k.manual(600)
+    k.adjust_hold(60)
+    before = check_status(k)
+    for started in (old, None):  # a manual hold has no file, whoever asks
+        k.mark_saved(2, written, started)
+        assert check_status(k) == before
+    k.abort("web")
+    k.start(program(seg(None, 600, 600)))  # the same program again
+    k.adjust_hold(120)
+    before = check_status(k)
+    k.mark_saved(2, written, old)
+    assert check_status(k) == before
+    k.mark_saved(2, started_change=k.started_change)
+    assert (check_status(k)["rev"], k.changed()) == (2, False)
 
 
 # ---- anything at all
