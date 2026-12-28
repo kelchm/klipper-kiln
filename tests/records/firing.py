@@ -96,17 +96,32 @@ def raw(folder: Path, rid: int = 1) -> bytes:
     return (folder / f"{rid:04d}.jsonl").read_bytes()
 
 
+def in_order(lines: list[records.Line]) -> list[records.Line]:
+    """`detail` follows the fault or abort, but has the time of its last reading, which can be a
+    little before that. Only it is moved here: the contract's check wants the rest in order."""
+    found: list[records.Line] = []
+    for x in lines:
+        at = len(found)
+        if isinstance(x, dict) and x["e"] == "detail":
+            assert any(isinstance(y, dict) and y["e"] in ("faulted", "aborted") for y in found)
+            while (y := found[at - 1]) and (y[0] if isinstance(y, list) else y["t"]) > x["t"]:
+                at -= 1
+        found.insert(at, x)
+    return found
+
+
 def checked(folder: Path, rid: int = 1) -> records.Record:
     """Reads a record, and holds every line of it to the contract"""
     lines, skipped = records.parse(raw(folder, rid))
-    check_lines(lines)
+    check_lines(in_order(lines))
     record = records.digest(lines, skipped)
     if record.log.end:
         end = record.log.end
         assert end["summary"] == records.summarise(record)
         rows = [x for x in lines if isinstance(x, list)]
         assert abs(end["summary"]["on_s"] - sum(r[3] * 10 for r in rows)) < 0.501
-        assert end["why"] != "cool" or rows[-1][1] < 60
+        if end["why"] == "cool":
+            assert rows[-1][1] < 60 and end["summary"]["total_s"] >= end["summary"]["heating_s"]
     return record
 
 

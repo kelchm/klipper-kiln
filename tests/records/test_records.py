@@ -3,6 +3,7 @@
 import errno
 import itertools
 import json
+import logging
 import math
 import os
 import random
@@ -13,7 +14,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable
-from concurrent.futures import Future
+from concurrent.futures import CancelledError, Future
 from pathlib import Path
 from typing import Any
 
@@ -122,7 +123,7 @@ def test_heating_time_is_the_ending_event_or_else_the_last_sample_before() -> No
 def test_unreadable_lines_are_skipped() -> None:
     good = b"[10,1.0,null,0.0,null]\n"
     bad = [b"[20,1.0", b"\0\0\0", b"\xff\xfe", b"17", b"null", b"[]", b'{"t":1}', b"[1,NaN,1,1,1]"]
-    bad += [b'["x",1,1,1,1]', b"[" * 100_000]
+    bad += [b'["x",1,1,1,1]', b"[" * 100_000, b"[1%s,1,1,1,1]" % (b"0" * 400)]
     assert records.parse(good + b"\n".join(bad) + b"\n" + good) == (
         [[10, 1.0, None, 0.0, None]] * 2,
         len(bad),
@@ -209,7 +210,41 @@ def test_detail_is_written_at_once_when_klipper_goes_down(tmp_path: Path) -> Non
     drive(rec, 50)
     rec.event(MONO0 + 50, firing.event("aborted", 50, reason="klipper_shutdown"))
     (detail,) = lines_of(checked(tmp_path), "detail")
-    assert detail["t"] == 50 and len(detail["temp"]) == 50
+    assert detail["t"] == 49 and len(detail["temp"]) == 50  # there was no reading at 50
+
+
+@pytest.mark.parametrize("ending", ["restart", "klipper_shutdown", "close", "begin"])
+def test_detail_lines_up_with_the_samples(tmp_path: Path, ending: str) -> None:
+    rec = recorder(tmp_path)
+    firing.begin(rec)
+    for t in range(50):
+        rec.tick(MONO0 + t, 100.0 + t, None, t / 100, 30.0)
+    owner = ending in ("close", "begin")
+    aborted = firing.event("aborted", 50, reason="web" if owner else ending)
+    rec.event(MONO0 + 50, aborted)
+    if ending == "close":
+        rec.close(MONO0 + 50.4)
+    if ending == "begin":
+        firing.begin(rec, MONO0 + 50.4)
+    record = checked(tmp_path)
+    (detail,) = lines_of(record, "detail")
+    first = detail["t"] - len(detail["temp"]) + 1
+    assert first == 0
+    rows = [r for r in record.samples if 0 < r[0] <= detail["t"]]
+    assert [r[0] for r in rows] == [10, 20, 30, 40]
+    for t, temp, _, duty, _ in rows:
+        window = slice(int(t - 9 - first), int(t + 1 - first))
+        assert temp == pytest.approx(sum(detail["temp"][window]) / 10, abs=0.006)
+        assert duty == pytest.approx(sum(detail["duty"][window]) / 10, abs=0.006)
+
+
+def test_no_detail_without_a_reading(tmp_path: Path) -> None:
+    rec = recorder(tmp_path)
+    firing.begin(rec)
+    rec.event(MONO0, firing.event("aborted", 0, reason="restart"))
+    record = checked(tmp_path)
+    assert lines_of(record, "aborted") and not lines_of(record, "detail")
+    assert rec.status()["error"] is None
 
 
 def test_a_fault_just_before_closing_keeps_its_detail(tmp_path: Path) -> None:
@@ -231,6 +266,21 @@ def test_a_new_firing_closes_the_old_one(tmp_path: Path) -> None:
     assert end["summary"]["heating_s"] == 330
     assert [e["e"] for e in second.events] == ["begin", "clock", "started"]
     assert [e["outcome"] for e in index(tmp_path)] == ["open", "interrupted"]
+
+
+def test_a_cool_sample_from_before_the_abort_does_not_close_it(tmp_path: Path) -> None:
+    rec = recorder(tmp_path)
+    firing.begin(rec)
+    for t in range(19):
+        rec.tick(MONO0 + t, 59.0 if t <= 10 else 61.0, 70.0, 1.0, 30.0)
+    rec.event(MONO0 + 19, firing.event("aborted", 19, reason="web"))
+    rec.tick(MONO0 + 19, 61.0, None, 0.0, 30.0)
+    assert rec.status()["id"] == 1 and not lines_of(checked(tmp_path), "end")
+    for t in range(20, 60):
+        rec.tick(MONO0 + t, 61.0 if t <= 40 else 59.0, None, 0.0, 30.0)
+    (end,) = lines_of(checked(tmp_path), "end")
+    assert (end["why"], end["t"]) == ("cool", 50)
+    assert (end["summary"]["heating_s"], end["summary"]["total_s"]) == (19, 50)
 
 
 def test_recording_stops_72_hours_after_the_heat(tmp_path: Path) -> None:
@@ -262,6 +312,7 @@ def test_no_firing_call_raises(tmp_path: Path) -> None:
     assert rec.tick(MONO0 + 20, bad, bad, bad, bad) is None
     assert rec.event(MONO0 + 20, bad) is None
     assert rec.event(MONO0 + 20, {"event": "adjusted", "new": float("nan")}) is None
+    assert rec.tick(MONO0 + 20, 10**400, 10**400, 10**400, 10**400) is None
     assert "event" in rec.status()["error"]
     drive(rec, 40, since=21)
     assert len(checked(tmp_path).samples) == 4  # and it carries on
@@ -270,6 +321,64 @@ def test_no_firing_call_raises(tmp_path: Path) -> None:
     rec.tick(MONO0 + 41, 50.0, None, 0.0, 30.0)
     assert firing.begin(rec, MONO0 + 50) == 3  # the number is not tried again
     assert rec.status()["error"] is None
+
+
+def test_a_log_that_cannot_be_written(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    class Broken(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            used.append(threading.current_thread())
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+    used: list[threading.Thread] = []
+    handler = Broken()
+    logging.getLogger().addHandler(handler)
+    try:
+        monkeypatch.setattr(records, "BUFFER_MAX", 5_000)
+        monkeypatch.setattr(records, "BUFFER_EVENTS", 1_000)
+        rec = recorder(tmp_path, threaded=True)
+        bad: Any = object()
+        firing.begin(rec)
+        rec.event(MONO0, bad)
+        rec.disk.pwrite = lambda fd, data, at: 0
+        drive(rec, 3000, since=1)  # and the buffer runs over
+        assert firing.begin(rec, MONO0 + 3000) is None
+        rec.close(MONO0 + 3000, timeout=30)
+        assert rec.disk.thread and not rec.disk.thread.is_alive()
+        assert used and set(used) == {rec.disk.thread}  # a firing call never waits for the log
+    finally:
+        logging.getLogger().removeHandler(handler)
+
+
+def test_no_firing_call_touches_the_disk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """With the Pi's own clock. Where its time comes from is looked up by the disk thread"""
+    synced = tmp_path / "synchronized"
+    monkeypatch.setattr(records, "SYNCED_FILE", str(synced))
+    rec = records.Recorder(str(tmp_path / "records"), boot="boot-1")
+    here, real = threading.current_thread(), os.stat
+    looked = threading.Event()
+
+    def exists(path: str) -> bool:
+        assert threading.current_thread() is not here, path
+        try:
+            real(path)
+        except OSError:
+            return False
+        if path == str(synced):
+            looked.set()
+        return True
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os.path, "exists", exists)
+        firing.begin(rec)
+        assert rec.status()["clock"] in ("unset", "rtc")
+        synced.touch()
+        drive(rec, 20, since=1)
+        assert looked.wait(10)
+        while rec.system_clock.src != "ntp":  # it was looked up just now
+            time.sleep(0.001)
+        drive(rec, 40, since=20)
+        assert rec.status()["clock"] == "ntp" and rec.status()["error"] is None
+    rec.close(MONO0 + 40, timeout=30)
 
 
 def test_unreadable_folder_at_startup(tmp_path: Path) -> None:
@@ -393,7 +502,7 @@ def test_the_buffer_is_bounded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
 
     def on(t: int) -> None:
         nonlocal most
-        most = max(most, rec.status()["unsaved"])
+        most = max(most, rec.disk.held)
         if t == 5000:
             card.write_error = 0
 
@@ -402,7 +511,65 @@ def test_the_buffer_is_bounded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     record = checked(tmp_path)
     assert record.skipped == 0 and len(record.gaps) == 1  # whole samples are missing, visibly
     assert lines_of(record, "adjusted", "heating_done") and record.log.end
-    assert rec.status()["error"] is None
+    # It works again, but what is missing stays missing
+    assert "no room" in rec.status()["error"] and rec.status()["unsaved"] == 0
+    assert firing.begin(rec, MONO0 + 6000) == 2 and rec.status()["error"] is None
+
+
+def test_written_bytes_that_are_not_forced_count_too(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(records, "BUFFER_MAX", 15_000)
+    monkeypatch.setattr(records, "BUFFER_EVENTS", 5_000)
+    rec = recorder(tmp_path)
+    drive(rec, 100)
+    stuck, gate = threading.Event(), threading.Event()
+
+    def fsync(fd: int) -> None:
+        if threading.current_thread() is not threading.main_thread():
+            stuck.set()
+            assert gate.wait(30)
+        os.fsync(fd)
+
+    rec.close(MONO0 + 100)
+    rec = recorder(tmp_path, threaded=True)
+    rec.disk.fsync = fsync
+    rec.tick(MONO0 + 100, 100.0, None, 0.0, 30.0)
+    assert stuck.wait(10)
+    written = rec.disk.written
+    assert written and rec.disk.held - rec.disk.unsaved == written
+    for t in range(101, 6000):
+        rec.tick(MONO0 + t, 100.0, None, 0.0, 30.0)
+        assert rec.disk.held <= 10_000
+    assert rec.disk.held > 9_900 and "no room" in rec.status()["error"]
+    gate.set()
+    rec.close(MONO0 + 6000, timeout=30)
+
+
+def test_what_did_not_fit_is_not_claimed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The summary has to match the file, even without the event that ended the heating"""
+    monkeypatch.setattr(records, "BUFFER_MAX", 15_000)
+    monkeypatch.setattr(records, "BUFFER_EVENTS", 5_000)
+    rec = recorder(tmp_path)
+    card = Card(rec)
+    drive(rec, 100)
+    card.write_error = errno.ENOSPC
+    for _ in range(200):
+        rec.event(MONO0 + 100, firing.event("paused", 100))
+    # Other events leave some room for the ones that end the heating
+    assert 500 <= records.BUFFER_MAX - rec.disk.held < 700
+    with monkeypatch.context() as patch:
+        patch.setattr(records, "BUFFER_MAX", rec.disk.held)
+        rec.event(MONO0 + 100, firing.event("aborted", 100, reason="web"))
+    assert rec.active and rec.active.log.outcome is None
+    rec.event(MONO0 + 101, firing.event("faulted", 101, code="internal", text="x"))
+    card.write_error = 0
+    rec.disk.kick()
+    assert "no room" in rec.status()["error"]
+    firing.begin(rec, MONO0 + 200)
+    record = checked(tmp_path)  # which compares the summary with the lines
+    assert not lines_of(record, "aborted") and lines_of(record, "faulted")
+    assert index(tmp_path)[1]["outcome"] == "fault"
 
 
 def test_a_firing_that_cannot_be_recorded_says_so(
@@ -488,6 +655,86 @@ def test_a_stuck_thread_writes_nothing_after_close(tmp_path: Path) -> None:
     assert raw(tmp_path) == before and not (tmp_path / "index.json").exists()
 
 
+class Stall:
+    """Holds up one disk call until `gate` opens, and then does it"""
+
+    def __init__(self, call: Callable[..., Any]) -> None:
+        self.call = call
+        self.stuck, self.gate = threading.Event(), threading.Event()
+
+    def __call__(self, *args: Any) -> Any:
+        self.stuck.set()
+        assert self.gate.wait(30)
+        return self.call(*args)
+
+
+def stalled_write(folder: Path) -> tuple[records.Recorder, Stall]:
+    """A recorder that was closed in the middle of writing a sample"""
+    rec = recorder(folder, threaded=True)
+    drive(rec, 95)
+    while rec.status()["unsaved"]:
+        time.sleep(0.001)
+    rec.disk.pwrite = stall = Stall(os.pwrite)
+    drive(rec, 101, since=95)
+    assert stall.stuck.wait(10)
+    rec.close(MONO0 + 101, timeout=0.01)
+    return rec, stall
+
+
+def test_a_stalled_write_can_not_spoil_the_next_recorder(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    old, stall = stalled_write(tmp_path)
+    monkeypatch.setattr(records, "OWNER_WAIT_S", 0.05)
+    before = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+    link = tmp_path.parent / f"{tmp_path.name}-link"
+    link.symlink_to(tmp_path)
+    for folder in (tmp_path, link):
+        for threaded in (True, False):
+            rec = recorder(folder, threaded=threaded)
+            assert "stuck" in rec.status()["error"]
+            rec.tick(MONO0 + 110, 200.0, None, 0.0, 30.0)
+            assert firing.begin(rec, MONO0 + 111) is None
+            assert refusal(rec.delete(1))[0] == "refused"
+            assert refusal(rec.save_notes(1, {**NOTES, "rev": 0}))[0] == "refused"
+            rec.close(MONO0 + 112)
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == before
+    stall.gate.set()
+    assert old.disk.thread
+    old.disk.thread.join(10)
+    rec = recorder(tmp_path)
+    rec.tick(MONO0 + 120, 200.0, None, 0.0, 30.0)
+    assert rec.status() == {"id": 1, "error": None, "unsaved": 0, "clock": "ntp"}
+    record = checked(tmp_path)
+    assert record.skipped == 0 and lines_of(record, "restarted")
+    assert [r[0] for r in record.samples] == [*range(0, 101, 10), 120]
+
+
+def test_the_next_recorder_waits_for_a_slow_write(tmp_path: Path) -> None:
+    _, stall = stalled_write(tmp_path)
+    timer = threading.Timer(0.1, stall.gate.set)
+    timer.start()
+    rec = recorder(tmp_path)
+    assert stall.gate.is_set() and rec.status()["error"] is None
+    rec.tick(MONO0 + 120, 200.0, None, 0.0, 30.0)
+    record = checked(tmp_path)
+    assert record.skipped == 0 and lines_of(record, "restarted")
+    timer.join()
+
+
+def test_a_replaced_recorder_writes_nothing(tmp_path: Path) -> None:
+    """Even one that was never closed"""
+    old = recorder(tmp_path)
+    drive(old, 100)
+    rec = recorder(tmp_path)
+    before = raw(tmp_path)
+    drive(old, 200, since=100)
+    assert refusal(old.save_notes(1, {**NOTES, "rev": 0}))[0] == "refused"
+    old.close(MONO0 + 200)
+    assert raw(tmp_path) == before and not (tmp_path / "0001.notes.json").exists()
+    assert rec.save_notes(1, {**NOTES, "rev": 0}).result(0) == 1
+
+
 def test_what_came_just_before_close_is_written(tmp_path: Path) -> None:
     for i in range(1, 30):
         rec = recorder(tmp_path / str(i), threaded=True)
@@ -519,6 +766,52 @@ def test_samples_are_forced_once_a_minute_and_events_at_once(tmp_path: Path) -> 
     assert all(b - a <= 60 for a, b in itertools.pairwise(syncs))
     assert {1235, 1500} <= set(syncs) and len(syncs) < 1600 / 60 + 8
     assert all(sizes[t] > sizes[t - 1] for t in range(10, 1600, 10))  # written every 10 s
+
+
+def test_an_event_is_forced_before_the_next_sample_is_tried(tmp_path: Path) -> None:
+    """All queued at once, so the card is full by the time the sample's turn comes"""
+    rec = recorder(tmp_path, threaded=True)
+    calls: list[str] = []
+    first = Stall(os.pwrite)
+
+    def pwrite(fd: int, data: bytes, at: int) -> int:
+        kind = "sample" if data.startswith(b"[") else records.loads(data.split(b"\n")[0])["e"]
+        calls.append(kind)
+        if kind == "sample":
+            raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+        return int(first(fd, data, at))
+
+    def fsync(fd: int) -> None:
+        calls.append("sync")
+        os.fsync(fd)
+
+    rec.disk.pwrite, rec.disk.fsync = pwrite, fsync
+    firing.begin(rec)
+    assert first.stuck.wait(10)
+    rec.event(MONO0, firing.event("started", 0, program="drying", name="Drying", rev=2))
+    rec.tick(MONO0, 25.0, 25.0, 0.5, 30.0)
+    first.gate.set()
+    rec.close(MONO0, timeout=30)
+    assert calls[:5] == ["begin", "sync", "started", "sync", "sample"]
+    assert rec.disk.base == 0 and [e["e"] for e in checked(tmp_path).events][-1] == "started"
+
+
+@pytest.mark.parametrize("phase", [0.0, 0.045, 0.5])
+def test_ticks_a_little_off_do_not_put_off_the_forcing(tmp_path: Path, phase: float) -> None:
+    rec = recorder(tmp_path)
+    firing.begin(rec)
+    synced: list[tuple[float, int]] = []
+
+    def fsync(fd: int) -> None:
+        synced.append((mono, checked(tmp_path).samples[-1][0]))
+
+    rec.disk.fsync = fsync
+    for t in range(1200):
+        mono = MONO0 + phase + t + (0.01 if t // 60 % 2 else -0.01) * (t > 0)
+        rec.tick(mono, 25.0, 25.0, 0.5, 30.0)
+    assert [t for _, t in synced][1:] == list(range(60, 1200, 60))  # the first is at 0 or 10
+    # On the clock it can only be off by as much as the ticks are
+    assert all(b[0] - a[0] < 60.03 for a, b in itertools.pairwise(synced))
 
 
 # ---- kill -9 and power cuts
@@ -744,7 +1037,7 @@ def test_a_phone_dates_this_firing_and_the_one_before(tmp_path: Path) -> None:
     before = raw(tmp_path)
     firing.begin(rec, MONO0 + 7000)
     drive_on = MONO0 + 7005
-    for wrong in (1.69e9, 4.2e9, float("nan"), float("inf"), True, "now", None):
+    for wrong in (1.69e9, 4.2e9, float("nan"), float("inf"), True, "now", None, 10**400):
         assert rec.set_clock(drive_on, wrong) is None  # type: ignore[arg-type]
     assert rec.status()["clock"] == "unset" and raw(tmp_path) == before
     assert rec.set_clock(drive_on, UNIX0 + 7005) == "browser"
@@ -967,3 +1260,109 @@ def test_numbers_past_9999(tmp_path: Path) -> None:
     assert checked(tmp_path, 10_000).log.head
     assert [e["outcome"] for e in index(tmp_path)] == ["open", "unreadable"]
     assert firing.begin(recorder(tmp_path), MONO0 + 10) == 10_001
+
+
+def test_a_number_not_in_use_yet_can_not_be_deleted(tmp_path: Path) -> None:
+    """While the card is stuck the job waits, and by then the number may be the next firing's"""
+    rec = recorder(tmp_path, threaded=True)
+    rec.disk.pwrite = stall = Stall(os.pwrite)
+    firing.begin(rec)
+    assert stall.stuck.wait(10)
+    futures: list[Future[Any]] = [rec.delete(2), rec.save_notes(2, {**NOTES, "rev": 0})]
+    assert firing.begin(rec, MONO0 + 10) == 2
+    late = rec.delete(2)
+    stall.gate.set()
+    assert [refusal(f) for f in futures] == [("not_found", "No firing 2")] * 2
+    assert refusal(late) == ("refused", "This firing is still being recorded")
+    for rid in (0, -1, 3, 10**400):
+        assert refusal(rec.delete(rid))[0] == "not_found"
+    rec.close(MONO0 + 20, timeout=30)
+    assert checked(tmp_path, 2).log.end is None and not (tmp_path / "deleted").exists()
+    assert not (tmp_path / "0002.notes.json").exists()
+
+
+def test_deleting_checks_again_when_it_is_done(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec = recorder(tmp_path)
+    firing.begin(rec)
+    checks: list[int] = []
+    real = rec._must_be_closed
+
+    def closed(rid: int) -> None:
+        checks.append(rid)
+        if len(checks) > 1:
+            real(rid)
+
+    monkeypatch.setattr(rec, "_must_be_closed", closed)
+    assert refusal(rec.delete(1)) == ("refused", "This firing is still being recorded")
+    assert checks == [1, 1] and (tmp_path / "0001.jsonl").exists()
+
+
+# ---- Commands around a shutdown
+
+
+def stuck_with_jobs(rec: records.Recorder) -> tuple[Stall, Future[int], Future[None]]:
+    """The card is stuck on a sample. Behind that wait notes for firing 1, and its deletion."""
+    drive(rec, 95)
+    firing.begin(rec, MONO0 + 96)
+    while len(index_or_none(Path(rec.folder))) < 2:
+        time.sleep(0.001)
+    rec.disk.pwrite = stall = Stall(os.pwrite)
+    rec.tick(MONO0 + 96, 100.0, None, 0.0, 30.0)
+    assert stall.stuck.wait(10)
+    return stall, rec.save_notes(1, {**NOTES, "rev": 0}), rec.delete(1)
+
+
+def index_or_none(folder: Path) -> list[dict[str, Any]]:
+    return index(folder) if (folder / "index.json").exists() else []
+
+
+def test_a_cancelled_command_is_not_carried_out(tmp_path: Path) -> None:
+    rec = recorder(tmp_path, threaded=True)
+    stall, notes, deletion = stuck_with_jobs(rec)
+    assert deletion.cancel()
+    stall.gate.set()
+    assert notes.result(10) == 1
+    rec.close(MONO0 + 100, timeout=30)
+    with pytest.raises(CancelledError):
+        deletion.result(0)
+    assert (tmp_path / "0001.jsonl").exists() and rec.status()["error"] is None
+
+
+def test_closing_answers_every_command(tmp_path: Path) -> None:
+    rec = recorder(tmp_path, threaded=True)
+    stall, notes, deletion = stuck_with_jobs(rec)
+    assert deletion.cancel()
+    rec.close(MONO0 + 100, timeout=0.01)
+    assert notes.done() and refusal(notes) == ("refused", "Recording was closed")
+    late = rec.save_notes(1, {**NOTES, "rev": 0})
+    assert late.done() and refusal(late) == ("refused", "Recording was closed")
+    stall.gate.set()
+    new = recorder(tmp_path)  # once the old thread is gone
+    assert new.status()["error"] is None
+    assert not (tmp_path / "0001.notes.json").exists() and not (tmp_path / "deleted").exists()
+
+
+def test_a_command_in_progress_ends_before_the_next_recorder_begins(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec = recorder(tmp_path, threaded=True)
+    drive(rec, 95)
+    firing.begin(rec, MONO0 + 96)
+    while len(index_or_none(tmp_path)) < 2:
+        time.sleep(0.001)
+    with monkeypatch.context() as patch:
+        stall = Stall(records.write_json)
+        patch.setattr(records, "write_json", stall)
+        notes, deletion = rec.save_notes(1, {**NOTES, "rev": 0}), rec.delete(1)
+        assert stall.stuck.wait(10)
+        rec.close(MONO0 + 100, timeout=0.01)
+        assert not notes.done() and refusal(deletion)[0] == "refused"
+        patch.setattr(records, "OWNER_WAIT_S", 0.05)
+        assert "stuck" in recorder(tmp_path).status()["error"]
+        stall.gate.set()
+        assert notes.result(10) == 1
+    new = recorder(tmp_path)
+    assert index(tmp_path)[1]["title"] == NOTES["title"]
+    assert refusal(new.save_notes(1, {**NOTES, "rev": 0}))[0] == "conflict"

@@ -13,6 +13,7 @@ That firing ran on the old macros, so some of it has no exact equivalent in the 
 
 from __future__ import annotations
 
+import contextlib
 import itertools
 import json
 import math
@@ -220,20 +221,46 @@ def convert(source: Path, rid: int) -> tuple[list[records.Line], dict[str, Any]]
 
 
 def write(source: Path, folder: Path) -> int:
-    """Adds the firing under the next free number, and lists it"""
-    recorder = records.Recorder(str(folder), threaded=False)
-    if recorder.disabled:
-        raise OSError(recorder.status()["error"])
-    rid = recorder.next_id
+    """Adds the firing under the next free number, all of it or nothing, and lists it"""
+    folder.mkdir(parents=True, exist_ok=True)
+    # Before the recorder opens the folder: it would close all but the newest of these
+    for rid in records.numbers(str(folder))[1]:
+        log = records.read(str(folder / f"{rid:04d}.jsonl")).log
+        if log.head and not log.end:
+            text = f"Firing {rid} is not finished. Start Klipper, so it can finish it, then stop it"
+            raise records.RecordError("refused", text)
+    rid = _open(folder).next_id
     lines, notes = convert(source, rid)
-    records.write_json(str(folder / f"{rid:04d}.notes.json"), notes)
-    with open(folder / f"{rid:04d}.jsonl", "x", encoding="utf-8") as f:
-        f.writelines(records.dumps(x) + "\n" for x in lines)
-    records.Recorder(str(folder), threaded=False)  # lists it
+    record, beside = folder / f"{rid:04d}.jsonl", folder / f"{rid:04d}.notes.json"
+    text = "".join(records.dumps(x) + "\n" for x in lines)
+    try:
+        # The record last: without it there is no firing
+        records.put((str(beside), records.dumps(notes).encode()), (str(record), text.encode()))
+    except OSError:
+        for path in (record, beside):
+            with contextlib.suppress(OSError):
+                path.unlink()
+        raise
+    try:
+        _open(folder)  # lists it
+    except OSError as e:
+        done = f"Firing {rid} was imported, but not listed. Klipper lists it when it starts"
+        raise OSError(f"{done}: {e}") from e
     return rid
+
+
+def _open(folder: Path) -> records.Recorder:
+    recorder = records.Recorder(str(folder), threaded=False)
+    recorder.close(0)
+    if error := recorder.status()["error"]:
+        raise OSError(error)
+    return recorder
 
 
 if __name__ == "__main__":
     if len(sys.argv) != 3:
         sys.exit("usage: python -m kiln.import_june <data folder> <records folder>")
-    print(f"Firing {write(Path(sys.argv[1]), Path(sys.argv[2]))}")
+    try:
+        print(f"Firing {write(Path(sys.argv[1]), Path(sys.argv[2]))}")
+    except (OSError, records.RecordError) as e:
+        sys.exit(str(e))

@@ -23,6 +23,7 @@ import os
 import re
 import threading
 import time
+import weakref
 from collections import deque
 from collections.abc import Callable
 from concurrent.futures import Future
@@ -37,13 +38,15 @@ MAX_COOL_S = 72 * 3600
 CLOCK_CHECK_S = 10
 CLOCK_MOVED_S = 2.0
 BUFFER_MAX = 2_000_000  # about three long firings
-BUFFER_EVENTS = 200_000  # the last part of it is kept for events
+BUFFER_EVENTS = 200_000  # the last part of it is kept for events, and a tenth of that for ENDINGS
 RETRY_S = 30.0
 STALLED_S = 10.0  # one write taking longer than this is reported
+OWNER_WAIT_S = 5.0  # how long a new recorder waits for the last one's thread to finish
 COLS = ["t", "temp", "setpoint", "duty", "heatsink"]
 CLOCK_RANK = {"unset": 0, "rtc": 1, "browser": 2, "ntp": 3}
 CLOCK_MIN, CLOCK_MAX = 1.7e9, 4.1e9
 RESTARTS = ("restart", "klipper_shutdown")
+ENDINGS = {"heating_done", "faulted", "aborted", "restarted", "end"}
 CONES = {f"0{n}" for n in range(1, 23)} | {str(n) for n in range(1, 11)}
 BENDS = {"standing", "1", "2", "3", "4", "5", "6", "flat"}
 SUMMARY = ("outcome", "peak", "peak_t", "heating_s", "total_s", "on_s")
@@ -56,7 +59,10 @@ Clock = Callable[[float], tuple[float, str]]
 
 
 def _num(v: Any) -> bool:
-    return isinstance(v, int | float) and not isinstance(v, bool) and math.isfinite(v)
+    try:
+        return isinstance(v, int | float) and not isinstance(v, bool) and math.isfinite(v)
+    except OverflowError:  # a whole number too big for a float
+        return False
 
 
 def _whole(v: Any) -> bool:
@@ -403,6 +409,13 @@ def _reason(e: Exception) -> str:
     return (e.strerror if isinstance(e, OSError) else None) or str(e) or type(e).__name__
 
 
+def _log(text: str, *args: Any, exc: Exception | None = None) -> None:
+    """A log that can't be written must not stop a firing or the disk thread"""
+    with contextlib.suppress(Exception):
+        level = logging.ERROR if exc else logging.WARNING
+        logging.log(level, "kiln records: " + text, *args, exc_info=exc)
+
+
 def _sync_folder(folder: str) -> None:
     fd = os.open(folder, os.O_RDONLY)
     try:
@@ -411,35 +424,48 @@ def _sync_folder(folder: str) -> None:
         os.close(fd)
 
 
-def write_json(path: str, value: Any) -> None:
-    """Replaces the file in one step, so a reader or a power cut never sees half of it"""
-    tmp = path + ".tmp"
+def put(*files: tuple[str, bytes]) -> None:
+    """Puts files of one folder in place, in this order, once all of them are safely on the card.
+    Each replaces the old one in one step, so a reader or a power cut never sees half of it."""
     try:
-        with open(tmp, "w", encoding="utf-8") as f:
-            f.write(dumps(value))
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp, path)
+        for path, data in files:
+            with open(path + ".tmp", "wb") as f:
+                f.write(data)
+                f.flush()
+                os.fsync(f.fileno())
+        for path, _ in files:
+            os.replace(path + ".tmp", path)
     except OSError:
-        with contextlib.suppress(OSError):
-            os.unlink(tmp)  # a full card needs the space
+        for path, _ in files:
+            with contextlib.suppress(OSError):
+                os.unlink(path + ".tmp")  # a full card needs the space
         raise
-    _sync_folder(os.path.dirname(path))
+    _sync_folder(os.path.dirname(files[0][0]))
+
+
+def write_json(path: str, value: Any) -> None:
+    put((path, dumps(value).encode()))
 
 
 @dataclass
 class _Append:
     path: str
     data: bytes
-    sync: bool
-    sample: bool = False
+    sync: bool = True
+    spare: int = 0  # it is refused unless this much of the buffer stays free
     create: bool = False
     then: Callable[[], None] | None = None  # once written, on the disk thread
     taken: bool = False
 
 
+# Which `Disk` may write to a folder. Klipper restarts inside the same process, so a thread that is
+# stuck in a write can outlive its recorder, and finish that write after the next one has begun
+_owners: weakref.WeakValueDictionary[str, Disk] = weakref.WeakValueDictionary()
+_owners_lock = threading.Lock()
+
+
 class Disk:
-    """Writes everything, from one thread.
+    """Writes everything, from one thread, and only while it owns the folder.
 
     Appends keep their order and are retried until they work. Bytes stay in memory until they
     have been forced to the card, and are written at a fixed place in the file. So whatever fails,
@@ -448,55 +474,92 @@ class Disk:
 
     def __init__(self, folder: str, after: Callable[[], None], threaded: bool = True) -> None:
         self.folder = folder
+        self.real = os.path.realpath(folder)
         self.after = after  # runs at the end of every round
         self.pwrite: Callable[[int, bytes, int], int] = os.pwrite  # replaced in tests
         self.fsync: Callable[[int], None] = os.fsync
         self.error: str | None = None
+        self.lost: str | None = None  # why something will never be in the file, since `begin`
         self.appends: deque[_Append] = deque()
-        self.jobs: deque[Callable[[], None]] = deque()  # never raise and never wait for appends
+        self.jobs: deque[tuple[Future[Any], Callable[[], Any]]] = deque()  # never wait for appends
+        self.messages: deque[Callable[[], None]] = deque(maxlen=20)  # for the log
         self.lock = threading.Lock()
-        self.dropped = 0  # appends there was no room for
         self.queued = 0  # bytes in `appends` not yet taken into `data`
         self.path: str | None = None
         self.fd = -1
         self.base = 0  # size of the file up to which it is safely on the card
         self.data = bytearray()  # what comes after that
         self.written = 0  # how much of `data` the file already has
-        self.want_sync = False
         self.busy_since: float | None = None
         self.closing = self.abandoned = False
         self.wake = threading.Event()
         self.started = False
+        self.gone = threading.Event()  # it will never write again
         self.thread: threading.Thread | None = None
         if threaded:
             self.thread = threading.Thread(target=self._run, name="kiln records", daemon=True)
 
+    def claim(self) -> bool:
+        """Makes this the only one that may write to the folder. False if the last one is stuck."""
+        until = time.monotonic() + OWNER_WAIT_S
+        while True:
+            with _owners_lock:
+                last = _owners.get(self.real)
+                if last is None or last.thread is None:
+                    if last:  # it has no thread, so it can't be in the middle of anything
+                        last.closing = last.abandoned = True
+                    _owners[self.real] = self
+                    return True
+            if not last.gone.wait(until - time.monotonic()):
+                return False
+
+    def leave(self) -> None:
+        """Lets the next one have the folder"""
+        with _owners_lock:
+            if _owners.get(self.real) is self:
+                del _owners[self.real]
+        self.gone.set()
+
     def start(self) -> None:
-        self.started = True
         if self.thread:
             self.thread.start()
+        self.started = True
         self.kick()
 
     # From any thread
 
+    def fits(self, size: int, spare: int) -> bool:
+        """Whether there is room for so many bytes. If not, they count as lost."""
+        lost = None
+        if self.closing:
+            lost = "Recording was closed"
+        elif self.held + size > BUFFER_MAX - spare:
+            lost = "There was no room left in memory, so part of the recording is lost"
+        if lost and not self.lost:
+            self.lost = lost
+            self.say("%s", lost)
+        return not lost
+
     def append(self, op: _Append) -> bool:
         """False if there was no room for it"""
-        room = BUFFER_MAX - BUFFER_EVENTS if op.sample else BUFFER_MAX
-        if self.unsaved + len(op.data) > room:
-            if not self.dropped:
-                logging.warning("kiln records: the buffer is full, so samples are being lost")
-            self.dropped += 1
-            self.kick()
-            return False
-        with self.lock:
-            self.queued += len(op.data)
-        self.appends.append(op)
+        kept = self.fits(len(op.data), op.spare)
+        if kept:
+            with self.lock:
+                self.queued += len(op.data)
+            self.appends.append(op)
         self.kick()
-        return True
+        return kept
 
-    def run(self, job: Callable[[], None]) -> None:
-        self.jobs.append(job)
+    def run(self, future: Future[Any], job: Callable[[], Any]) -> None:
+        with self.lock:
+            if self.closing:
+                raise RecordError("refused", "Recording was closed")
+            self.jobs.append((future, job))
         self.kick()
+
+    def say(self, text: str, *args: Any, exc: Exception | None = None) -> None:
+        """Logs from the disk thread: the log may be on the same card"""
+        self.messages.append(functools.partial(_log, text, *args, exc=exc))
 
     def kick(self) -> None:
         if not self.started:
@@ -507,8 +570,13 @@ class Disk:
             self.wake.set()
 
     @property
+    def held(self) -> int:
+        """Bytes in memory: those waiting, and those written but not yet forced to the card"""
+        return self.queued + len(self.data)
+
+    @property
     def unsaved(self) -> int:
-        return max(0, self.queued + len(self.data) - self.written)
+        return max(0, self.held - self.written)
 
     @property
     def stalled(self) -> bool:
@@ -518,50 +586,91 @@ class Disk:
     def close(self, timeout: float) -> None:
         if not self.started:
             return
-        self.closing = True
+        with self.lock:
+            self.closing = True  # no new jobs after this
         if self.thread is None:
-            self._round()
-            self._drop_file()
-            return
-        self.wake.set()
-        self.thread.join(timeout)
-        # Klipper restarts inside the same process. A thread that was stuck must not wake up later
-        # and write to a file that the next recorder has taken over.
-        self.abandoned = True
+            if not self.abandoned:
+                self._round()
+                self._finish()
+        else:
+            self.wake.set()
+            self.thread.join(timeout)
+        # A thread that is stuck keeps the folder until it wakes up, and then does nothing more
+        with self.lock:
+            self.abandoned = True
+        self._refuse_jobs()
 
     # On the disk thread
 
     def _run(self) -> None:
-        last = False
-        while not last:
-            last = self.closing  # one whole round after this, for whatever came just before it
-            if not last:
-                self.wake.wait(RETRY_S if self.error else None)
-            self.wake.clear()
-            self._round()
-        self._drop_file()
+        try:
+            last = False
+            while not last:
+                last = self.closing  # one whole round after this, for whatever came just before it
+                if not last:
+                    self.wake.wait(RETRY_S if self.error else None)
+                self.wake.clear()
+                self._round()
+        finally:
+            self._finish()
+
+    def _finish(self) -> None:
+        try:
+            self._drop_file()
+        except OSError as e:
+            _log("can't close the file", exc=e)
+        finally:
+            self._refuse_jobs()
+            self.leave()
 
     def _round(self) -> None:
         self.busy_since = time.monotonic()
         error = None
-        for step in (self._append_all, self._run_jobs, self.after):
+        for step in (self._log_all, self._append_all, self._run_jobs, self.after):
             if self.abandoned:
                 break
             try:
                 step()
             except Exception as e:
                 if self.error is None and error is None:
-                    logging.exception("kiln records: can't write")
+                    _log("can't write", exc=e)
                 error = error or _reason(e)
         self.error = error
         self.busy_since = None
 
+    def _log_all(self) -> None:
+        while self.messages:
+            self.messages.popleft()()
+
     def _run_jobs(self) -> None:
-        while self.jobs:
-            self.jobs.popleft()()
+        while True:
+            with self.lock:
+                if self.abandoned or not self.jobs:
+                    return
+                future, job = self.jobs.popleft()
+            if not future.set_running_or_notify_cancel():
+                continue
+            try:
+                result = job()
+            except RecordError as e:
+                future.set_exception(e)
+            except Exception as e:
+                _log("command failed", exc=e)
+                future.set_exception(RecordError("internal", f"Can't write: {_reason(e)}"))
+            else:
+                future.set_result(result)
+
+    def _refuse_jobs(self) -> None:
+        """Nobody may be left waiting for a job that will never run"""
+        with self.lock:
+            left = list(self.jobs)
+            self.jobs.clear()
+        for future, _ in left:
+            if future.set_running_or_notify_cancel():
+                future.set_exception(RecordError("refused", "Recording was closed"))
 
     def _append_all(self) -> None:
-        while self.appends:
+        while self.appends and not self.abandoned:
             op = self.appends[0]
             if op.path != self.path:
                 self._settle()
@@ -570,25 +679,31 @@ class Disk:
                 except FileNotFoundError:
                     if op.create or not os.path.isdir(self.folder):
                         raise
-                    logging.warning("kiln records: %s is gone", op.path)  # nothing to add to
-                    self._take(op)
-                    self.appends.popleft()
+                    self._skip(op)
                     continue
             if not op.taken:
-                self._take(op)
                 self.data += op.data
-                self.want_sync |= op.sync
+                self._take(op)
             self._write()
+            if op.sync:
+                self._settle()  # before the next line, which may not fit on the card
             if op.then:
                 op.then()
             self.appends.popleft()
-        if self.want_sync:
-            self._settle()
 
     def _take(self, op: _Append) -> None:
         op.taken = True
         with self.lock:
             self.queued -= len(op.data)
+
+    def _skip(self, op: _Append) -> None:
+        """There is no file to add to"""
+        name = os.path.basename(op.path)
+        if not os.path.exists(os.path.join(self.folder, "deleted", name)):
+            self.lost = self.lost or f"{name} is gone, so part of the recording is lost"
+            _log("%s is gone", name)
+        self._take(op)
+        self.appends.popleft()
 
     def _open(self, op: _Append) -> None:
         self._drop_file()
@@ -603,7 +718,7 @@ class Disk:
     def _drop_file(self) -> None:
         if self.path is not None:
             os.close(self.fd)
-        self.path, self.base, self.written, self.want_sync = None, 0, 0, False
+        self.path, self.base, self.written = None, 0, 0
         self.data.clear()
 
     def _write(self) -> None:
@@ -618,7 +733,7 @@ class Disk:
 
     def _settle(self) -> None:
         """Forces the file to the card"""
-        if self.path is None or not (self.data or self.want_sync):
+        if self.path is None or not self.data:
             return
         self._write()
         try:
@@ -631,17 +746,26 @@ class Disk:
         self.base += len(self.data)
         self.data.clear()
         self.written = 0
-        self.want_sync = False
 
 
 # ---- Recording
 
 
-def system_clock(mono: float) -> tuple[float, str]:
-    """The Pi's time, and where it came from"""
-    if os.path.exists(SYNCED_FILE):
-        return time.time(), "ntp"
-    return time.time(), "rtc" if os.path.exists("/dev/rtc0") else "unset"
+class SystemClock:
+    """The Pi's time, and where it came from. Looking that up needs the disk, so `look` does it
+    ahead of time."""
+
+    def __init__(self) -> None:
+        self.src = "unset"
+
+    def __call__(self, mono: float) -> tuple[float, str]:
+        return time.time(), self.src
+
+    def look(self) -> None:
+        if os.path.exists(SYNCED_FILE):
+            self.src = "ntp"
+        else:
+            self.src = "rtc" if os.path.exists("/dev/rtc0") else "unset"
 
 
 def system_boot() -> str:
@@ -663,25 +787,27 @@ class _Active:
     rid: int
     mono0: float  # the monotonic time at which t is 0
     log: Log
-    clock_offset: float = 0.0
+    since: float = 0  # the t at which this run began to record it
+    clock_offset: float = 0.0  # unix - mono
     clock_src: str | None = None
-    synced: float = 0.0
     # The 10 s being averaged, which end at `due`
     due: float = 0
+    sync_due: float = 0  # the first sample from here on is forced to the card
     temps: list[float] = field(default_factory=list)
     duties: list[float] = field(default_factory=list)
     setpoint: float | None = None
     heatsink: float | None = None
-    last_row_temp: float | None = None
+    last_row_temp: float | None = None  # of the last sample there was room for
     # One-second history
     detail: deque[tuple[float | None, float]] = field(
         default_factory=lambda: deque(maxlen=DETAIL_S)
     )
     detail_due: bool = False
-    ticked: float | None = None
+    ticked: float | None = None  # the t of the last value in `detail`
 
     def __post_init__(self) -> None:
-        self.due = math.ceil(self.log.last_t / SAMPLE_S) * SAMPLE_S
+        self.due = math.ceil(self.since / SAMPLE_S) * SAMPLE_S
+        self.sync_due = math.ceil(self.since / SYNC_S) * SYNC_S
 
 
 def _guarded[**P, R](
@@ -697,11 +823,23 @@ def _guarded[**P, R](
             return call(self, *args, **kwargs)
         except Exception as e:
             if self.bug is None:
-                logging.exception("kiln records: %s failed", call.__name__)
+                self.disk.say("%s failed", call.__name__, exc=e)
             self.bug = f"{call.__name__}: {_reason(e)}"
             return None
 
     return guarded
+
+
+def numbers(folder: str) -> tuple[int, list[int]]:
+    """The next free number, and the firings there are, oldest first"""
+    here = os.listdir(folder)
+    try:
+        gone = os.listdir(os.path.join(folder, "deleted"))
+    except FileNotFoundError:
+        gone = []
+    used = [int(m[1]) for n in here + gone if (m := re.match(r"(\d{4,})\.", n))]
+    found = [int(m[1]) for n in here if (m := re.fullmatch(r"(\d{4,})\.jsonl", n))]
+    return max(used, default=0) + 1, sorted(x for x in found if x and f"{x:04d}.jsonl" in here)
 
 
 class Recorder:
@@ -713,16 +851,18 @@ class Recorder:
     def __init__(
         self,
         folder: str,
-        clock: Clock = system_clock,
+        clock: Clock | None = None,
         boot: str | None = None,
         threaded: bool = True,
     ) -> None:
         self.folder = os.path.abspath(folder)
-        self.clock = clock
+        self.system_clock = SystemClock()
+        self.clock = clock or self.system_clock
         self.boot = boot or system_boot()
         self.bug: str | None = None
         self.disabled = False
         self.next_id = 1
+        self.lock = threading.Lock()  # for `active` and `pending`. Never held while writing
         self.active: _Active | None = None
         # Left open by an earlier run. Decided at the first good reading: carry on, or close it
         self.pending: tuple[int, Log] | None = None
@@ -735,15 +875,18 @@ class Recorder:
         self.notes: dict[int, dict[str, Any]] = {}
         self.deleted: set[int] = set()
         self.index_stale = True
-        self.disk = Disk(self.folder, self._write_index, threaded)
+        self.disk = Disk(self.folder, self._after_round, threaded)
         try:
+            if not self.disk.claim():
+                raise OSError("The recorder from before the restart is still stuck writing")
             self._scan()
+            self.system_clock.look()
+            self.disk.start()
         except Exception as e:
             # Without the numbers in use, a new firing could land in an old file
-            logging.exception("kiln records: recording is off")
+            _log("recording is off", exc=e)
             self.bug, self.disabled = _reason(e), True
-        else:
-            self.disk.start()
+            self.disk.leave()
 
     def _path(self, rid: int, end: str = ".jsonl") -> str:
         return os.path.join(self.folder, f"{rid:04d}{end}")
@@ -752,20 +895,12 @@ class Recorder:
 
     def _scan(self) -> None:
         os.makedirs(self.folder, exist_ok=True)
-        here = os.listdir(self.folder)
-        try:
-            gone = os.listdir(os.path.join(self.folder, "deleted"))
-        except FileNotFoundError:
-            gone = []
-        used = [int(m[1]) for n in here + gone if (m := re.match(r"(\d{4,})\.", n))]
-        self.next_id = max(used, default=0) + 1
-        found = [int(m[1]) for n in here if (m := re.fullmatch(r"(\d{4,})\.jsonl", n))]
-        found = sorted(rid for rid in found if rid and f"{rid:04d}.jsonl" in here)
+        self.next_id, found = numbers(self.folder)
         for rid in found:
             try:
                 log = self._look(rid)
-            except Exception:
-                logging.exception("kiln records: can't read firing %d", rid)
+            except Exception as e:
+                _log("can't read firing %d", rid, exc=e)
                 self.entries[rid] = _entry(rid, None)
                 continue
             if log is None:
@@ -818,11 +953,12 @@ class Recorder:
     ) -> int:
         """`program` is the whole program as started. Returns the new firing's number, or None if
         it isn't being recorded."""
-        self.bug = self.interruption = None
+        self.bug = self.interruption = self.disk.lost = None
         if self.active:
             self._end(self.active, mono, "superseded")
         if self.pending:
-            (old, log), self.pending = self.pending, None
+            old, log = self.pending
+            self._now_open(None)
             self._close(old, log, "superseded")
         rid, self.next_id = self.next_id, self.next_id + 1
         unix, src = self._now(mono)
@@ -844,8 +980,9 @@ class Recorder:
         }
         head = loads(dumps(head))  # our own copy, and refused here if it isn't JSON
         a = _Active(rid, mono, Log())
-        self._write(a, [head, self._clock_line(a, 0, mono)], create=True, listed=True)
-        self.active = a
+        if not self._write(a, [head, self._clock_line(0, mono)], create=True, listed=True):
+            raise OSError(self.disk.lost)
+        self._now_open(a)
         return rid
 
     @_guarded
@@ -858,12 +995,11 @@ class Recorder:
             return
         t = self._reach(a, mono)
         line = {"t": t, "e": kind, **{k: v for k, v in event.items() if k != "event"}}
-        self._write(a, [line])
-        if kind in ("faulted", "aborted"):
+        if self._write(a, [line]) and kind in ("faulted", "aborted"):
             # The tick for this second comes after its events, unless Klipper is going down
             a.detail_due = True
             if a.ticked == t or event.get("reason") in RESTARTS:
-                self._write_detail(a, t)
+                self._write_detail(a)
 
     @_guarded
     def tick(
@@ -891,18 +1027,20 @@ class Recorder:
                 a.temps.append(temp)
             a.setpoint, a.heatsink = _reading(setpoint_c, 2), _reading(heatsink_c, 1)
             if a.detail_due:
-                self._write_detail(a, t)
+                self._write_detail(a)
             if t >= a.due:
-                self._write_sample(a, mono)
+                self._write_sample(a)
             stopped = a.log.stopped_t
             if stopped is not None:
-                if a.last_row_temp is not None and a.last_row_temp < COOL_C:
+                cool = a.last_row_temp is not None and a.last_row_temp < COOL_C
+                if cool and a.log.last_sample_t >= stopped:
                     self._end(a, mono, "cool")
                 elif t - stopped > MAX_COOL_S:
                     self._end(a, mono, "time_limit")
         if mono >= self.next_clock_check:
             self.next_clock_check = mono + CLOCK_CHECK_S
             self._check_clock(mono)
+            self.disk.kick()  # it looks up where the time comes from, for the next check
 
     def interrupted(self) -> dict[str, Any] | None:
         """The firing that a restart ended. Known from startup until `begin` or an `acknowledged`
@@ -911,7 +1049,7 @@ class Recorder:
 
     def status(self) -> dict[str, Any]:
         a = self.active
-        error = self.disk.error or self.bug
+        error = self.disk.error or self.bug or self.disk.lost
         if error is None and self.disk.stalled:
             error = "The card is not responding"
         return {
@@ -937,7 +1075,7 @@ class Recorder:
         notes = copy.deepcopy(notes)
 
         def job() -> int:
-            self._must_exist(rid)
+            self._must_be_listed(rid)
             if problem := notes_problem(notes):
                 raise RecordError("bad_request", problem)
             path = self._path(rid, ".notes.json")
@@ -949,16 +1087,14 @@ class Recorder:
             self.notes[rid], self.index_stale = saved, True
             return int(saved["rev"])
 
-        return self._submit(job)
+        return self._submit(rid, job)
 
     def delete(self, rid: int) -> Future[None]:
         """Moves the firing to `deleted/`"""
-        still_open = {self.active and self.active.rid, self.pending and self.pending[0]}
 
         def job() -> None:
-            self._must_exist(rid)
-            if rid in still_open:
-                raise RecordError("refused", "This firing is still being recorded")
+            self._must_be_listed(rid)
+            self._must_be_closed(rid)
             into = os.path.join(self.folder, "deleted")
             os.makedirs(into, exist_ok=True)
             for end in (".jsonl", ".notes.json"):
@@ -972,7 +1108,7 @@ class Recorder:
             _sync_folder(into)
             _sync_folder(self.folder)
 
-        return self._submit(job)
+        return self._submit(rid, job, self._must_be_closed)
 
     def set_clock(self, mono: float, unix: float) -> str | None:
         """A browser's time. Dates this firing and any finished since the Pi was switched on.
@@ -983,33 +1119,41 @@ class Recorder:
         self._check_clock(mono)
         return self._now(mono)[1]
 
-    def _must_exist(self, rid: int) -> None:
-        if not _whole(rid):
-            raise RecordError("bad_request", "id must be a whole number")
+    def _must_be_listed(self, rid: int) -> None:
         if rid not in self.entries:
             raise RecordError("not_found", f"No firing {rid}")
 
-    def _submit[T](self, job: Callable[[], T]) -> Future[T]:
+    def _must_be_closed(self, rid: int) -> None:
+        with self.lock:
+            still_open = {self.active and self.active.rid, self.pending and self.pending[0]}
+        if rid in still_open:
+            raise RecordError("refused", "This firing is still being recorded")
+
+    def _submit[T](
+        self, rid: int, job: Callable[[], T], check: Callable[[int], None] | None = None
+    ) -> Future[T]:
+        """The job may run much later. So what it is about must exist now: a number that isn't in
+        use yet could belong to the next firing by then."""
         future: Future[T] = Future()
-
-        def run() -> None:
-            try:
-                result = job()
-            except RecordError as e:
-                future.set_exception(e)
-            except Exception as e:
-                logging.exception("kiln records: command failed")
-                future.set_exception(RecordError("internal", f"Can't write: {_reason(e)}"))
-            else:
-                future.set_result(result)
-
-        if self.disabled:
-            future.set_exception(RecordError("refused", f"Recording is off: {self.bug}"))
-        else:
-            self.disk.run(run)
+        try:
+            if self.disabled:
+                raise RecordError("refused", f"Recording is off: {self.bug}")
+            if not _whole(rid):
+                raise RecordError("bad_request", "id must be a whole number")
+            if not 0 < rid < self.next_id:
+                raise RecordError("not_found", f"No firing {rid}")
+            if check:
+                check(rid)
+            self.disk.run(future, job)
+        except RecordError as e:
+            future.set_exception(e)
         return future
 
     # ---- The record being written
+
+    def _now_open(self, a: _Active | None) -> None:
+        with self.lock:
+            self.active, self.pending = a, None
 
     def _reach(self, a: _Active, mono: float) -> float:
         """The time for a new line. Finishes the sample that ended before it, so lines stay in
@@ -1017,32 +1161,36 @@ class Recorder:
         t = max(round(mono - a.mono0, 1), a.log.last_t)
         if t > a.due:
             if a.duties:
-                self._write_sample(a, mono)
+                self._write_sample(a)
             a.due = math.ceil(t / SAMPLE_S) * SAMPLE_S
         return t
 
-    def _write_sample(self, a: _Active, mono: float) -> None:
-        temp = sum(a.temps) / len(a.temps) if a.temps else None
+    def _write_sample(self, a: _Active) -> None:
+        temp = _reading(sum(a.temps) / len(a.temps), 2) if a.temps else None
         duty = sum(a.duties) / len(a.duties)
-        a.last_row_temp = _reading(temp, 2)
-        row = [a.due, a.last_row_temp, a.setpoint, round(duty, 2), a.heatsink]
+        row = [a.due, temp, a.setpoint, round(duty, 2), a.heatsink]
         a.temps.clear()
         a.duties.clear()
+        # Counted in t, not from the last time: ticks a little early would make that 70 s
+        sync = a.due >= a.sync_due
+        if sync:
+            a.sync_due = (a.due // SYNC_S + 1) * SYNC_S
         a.due += SAMPLE_S
-        due_sync = mono - a.synced >= SYNC_S
-        if due_sync:
-            a.synced = mono
-        self._write(a, [row], sync=due_sync)
+        if self._write(a, [row], sync=sync):
+            a.last_row_temp = temp
 
-    def _write_detail(self, a: _Active, t: float) -> None:
+    def _write_detail(self, a: _Active) -> None:
         a.detail_due = False
-        temps, duties = [x[0] for x in a.detail], [x[1] for x in a.detail]
-        self._write(a, [{"t": t, "e": "detail", "dt": 1, "temp": temps, "duty": duties}])
+        if a.detail:
+            temps, duties = [x[0] for x in a.detail], [x[1] for x in a.detail]
+            line = {"t": a.ticked, "e": "detail", "dt": 1, "temp": temps, "duty": duties}
+            self._write(a, [line])
 
     @_guarded
     def _flush_detail(self, mono: float) -> None:
         if self.active:
-            self._write_detail(self.active, self._reach(self.active, mono))
+            self._reach(self.active, mono)
+            self._write_detail(self.active)
 
     def _write(
         self,
@@ -1051,28 +1199,29 @@ class Recorder:
         sync: bool = True,
         create: bool = False,
         listed: bool = False,
-    ) -> None:
+    ) -> bool:
+        """False if there was no room. Then nothing here may count them either: what we say about
+        a firing has to match its file."""
         data = b"".join(dumps(x).encode() + b"\n" for x in lines)  # first: it may refuse one
-        sample = isinstance(lines[0], list)
-        if not sample:
-            for x in lines:
-                a.log.add(x)
+        kinds = {x["e"] for x in lines if isinstance(x, dict)}
+        spare = 0 if kinds & ENDINGS else BUFFER_EVENTS // 10 if kinds else BUFFER_EVENTS
+        if not self.disk.fits(len(data), spare):
+            return False
+        for x in lines:
+            a.log.add(x)
+            if isinstance(x, dict) and x["e"] == "clock":
+                a.clock_src, a.clock_offset = x["src"], x["unix"] - x["t"] - a.mono0
         then = None
         if listed:
             entry = _entry(a.rid, a.log.head, None, *a.log.date())
             then = functools.partial(self._list, a.rid, entry)
-        op = _Append(self._path(a.rid), data, sync, sample, create, then)
-        kept = self.disk.append(op)
-        if create and not kept:
-            raise OSError("There is no room left to record this firing")
-        if sample and kept:  # the summary counts only samples in the file
-            a.log.add(lines[0])
+        return self.disk.append(_Append(self._path(a.rid), data, sync, spare, create, then))
 
     def _end(self, a: _Active, mono: float, why: str) -> None:
-        self.active = None
+        self._now_open(None)
         t = self._reach(a, mono)
         if a.detail_due:
-            self._write_detail(a, t)
+            self._write_detail(a)
         self._close(a.rid, a.log, why, t)
 
     def _close(self, rid: int, log: Log, why: str, t: float | None = None) -> None:
@@ -1088,18 +1237,19 @@ class Recorder:
             "src": src,
         }
         log.add(end)
-        here = log.sessions[-1]
-        if src == "unset" and here.boot == self.boot:
-            self.undated[rid] = here.mono - here.t
         entry = _entry(rid, log.head, summary, started, src)
         then = functools.partial(self._list, rid, entry)
-        self.disk.append(_Append(self._path(rid), dumps(end).encode() + b"\n", True, then=then))
+        kept = self.disk.append(_Append(self._path(rid), dumps(end).encode() + b"\n", then=then))
+        here = log.sessions[-1]
+        if kept and src == "unset" and here.boot == self.boot:
+            self.undated[rid] = here.mono - here.t
 
     def _resume(self, mono: float, temp: float) -> None:
         """The first good reading after a restart. The kiln itself stays off."""
         assert self.pending
-        (rid, log), self.pending = self.pending, None
+        rid, log = self.pending
         if temp < COOL_C:
+            self._now_open(None)
             self._close(rid, log, "restart")
             return
         before = log.sessions[-1]
@@ -1122,11 +1272,9 @@ class Recorder:
             "mono": round(mono, 1),
             "ended_by": ended_by,
         }
-        a = _Active(rid, mono - t, log)
-        a.due = math.ceil(t / SAMPLE_S) * SAMPLE_S
-        a.synced = mono
-        self._write(a, [line, self._clock_line(a, t, mono)], listed=True)
-        self.active = a
+        a = _Active(rid, mono - t, log, t)
+        if self._write(a, [line, self._clock_line(t, mono)], listed=True):
+            self._now_open(a)  # or else the next reading tries again
 
     # ---- Dates
 
@@ -1137,10 +1285,9 @@ class Recorder:
             unix, src = mono + self.browser_offset, "browser"
         return round(unix, 1), src
 
-    def _clock_line(self, a: _Active, t: float, mono: float) -> Line:
-        unix, a.clock_src = self._now(mono)
-        a.clock_offset = unix - mono
-        return {"t": t, "e": "clock", "unix": unix, "src": a.clock_src}
+    def _clock_line(self, t: float, mono: float) -> Line:
+        unix, src = self._now(mono)
+        return {"t": t, "e": "clock", "unix": unix, "src": src}
 
     @_guarded
     def _check_clock(self, mono: float) -> None:
@@ -1148,19 +1295,22 @@ class Recorder:
         unix, src = self._now(mono)
         a = self.active
         if a and (src != a.clock_src or abs(unix - mono - a.clock_offset) > CLOCK_MOVED_S):
-            line = self._clock_line(a, self._reach(a, mono), mono)
-            self._write(a, [line], listed=True)
+            self._write(a, [self._clock_line(self._reach(a, mono), mono)], listed=True)
         if src != "unset":
-            for rid, mono0 in self.undated.items():
+            for rid, mono0 in list(self.undated.items()):
                 t = round(mono - mono0, 1)
                 started = round(unix - t)
                 line = {"t": t, "e": "clock", "unix": unix, "src": src, "started": started}
                 then = functools.partial(self._redate, rid, started, src)
                 data = dumps(line).encode() + b"\n"
-                self.disk.append(_Append(self._path(rid), data, True, then=then))
-            self.undated.clear()
+                if self.disk.append(_Append(self._path(rid), data, then=then)):
+                    del self.undated[rid]
 
     # ---- The logbook list, on the disk thread
+
+    def _after_round(self) -> None:
+        self.system_clock.look()
+        self._write_index()
 
     def _list(self, rid: int, entry: dict[str, Any]) -> None:
         if rid not in self.deleted:

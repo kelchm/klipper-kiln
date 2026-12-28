@@ -1,6 +1,8 @@
 """The real firing of 2026-06-28, as a record"""
 
+import errno
 import itertools
+import os
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -99,12 +101,109 @@ def test_no_power_means_no_setpoint(june: Path) -> None:
     assert all(b > a for a, b in itertools.pairwise(off))
 
 
+def finished(folder: Path) -> None:
+    """One firing, closed at a cold restart"""
+    firing.drive(firing.recorder(folder), 20)
+    rec = firing.recorder(folder)
+    rec.tick(firing.MONO0 + 30, 20.0, None, 0.0, 30.0)
+    rec.close(firing.MONO0 + 30)
+
+
+def files(folder: Path) -> dict[str, bytes]:
+    return {p.name: p.read_bytes() for p in folder.iterdir()}
+
+
 def test_it_joins_an_existing_logbook(tmp_path: Path) -> None:
-    rec = firing.recorder(tmp_path)
-    firing.drive(rec, 20)
-    rec.close(firing.MONO0 + 20)
+    finished(tmp_path)
     before = firing.raw(tmp_path)
     assert import_june.write(SOURCE, tmp_path) == 2
     assert firing.raw(tmp_path).startswith(before)
     assert firing.checked(tmp_path, 2).log.outcome == "aborted"
     assert firing.recorder(tmp_path).begin(5000, firing.PROGRAM, 1, firing.INFO) == 3
+
+
+@pytest.mark.parametrize("later", [False, True])
+def test_it_leaves_an_unfinished_firing_alone(tmp_path: Path, later: bool) -> None:
+    rec = firing.recorder(tmp_path)
+    firing.drive(rec, 1000)
+    rec.close(firing.MONO0 + 1000)
+    if later:  # and one that can't be read
+        (tmp_path / "0002.jsonl").write_bytes(b"")
+    before = files(tmp_path)
+    with pytest.raises(records.RecordError, match="Firing 1 is not finished"):
+        import_june.write(SOURCE, tmp_path)
+    assert files(tmp_path) == before
+    if not later:
+        found = firing.recorder(tmp_path).interrupted()
+        assert found and found["record_id"] == 1
+
+
+@pytest.mark.parametrize("fails", ["write", "notes", "record", "folder"])
+def test_a_failed_import_leaves_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fails: str
+) -> None:
+    finished(tmp_path)
+    before = files(tmp_path)
+    fsync, replace, sync_folder = os.fsync, os.replace, records._sync_folder
+    full = OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+
+    def broken_fsync(fd: int) -> None:
+        if fails == "write" and os.fstat(fd).st_size > 10_000:
+            raise full
+        fsync(fd)
+
+    def broken_replace(old: str, new: str) -> None:
+        if new.endswith({"notes": "0002.notes.json", "record": "0002.jsonl"}.get(fails, "-")):
+            raise full
+        replace(old, new)
+
+    def broken_sync(folder: str) -> None:
+        if fails == "folder" and (tmp_path / "0002.jsonl").exists():
+            raise full
+        sync_folder(folder)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "fsync", broken_fsync)
+        patch.setattr(os, "replace", broken_replace)
+        patch.setattr(records, "_sync_folder", broken_sync)
+        with pytest.raises(OSError, match="No space left"):
+            import_june.write(SOURCE, tmp_path)
+    assert files(tmp_path) == before
+    assert import_june.write(SOURCE, tmp_path) == 2
+
+
+def test_an_index_that_cannot_be_written(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    finished(tmp_path)
+    before = files(tmp_path)
+    replace = os.replace
+    allowed = 0
+
+    def broken(old: str, new: str) -> None:
+        nonlocal allowed
+        if new.endswith("index.json"):
+            allowed -= 1
+            if allowed < 0:
+                raise OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+        replace(old, new)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", broken)
+        with pytest.raises(OSError, match="No space left"):
+            import_june.write(SOURCE, tmp_path)
+        assert files(tmp_path) == before  # found out before anything was added
+        allowed = 1
+        with pytest.raises(OSError, match=r"Firing 2 was imported, but not listed.*No space left"):
+            import_june.write(SOURCE, tmp_path)
+    assert files(tmp_path)["index.json"] == before["index.json"]
+    firing.recorder(tmp_path)
+    assert [e["id"] for e in firing.index(tmp_path)] == [2, 1]
+    assert firing.checked(tmp_path, 2).log.outcome == "aborted"
+
+
+def test_a_folder_still_being_written_to(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(records, "OWNER_WAIT_S", 0.05)
+    rec = firing.recorder(tmp_path, threaded=True)
+    with pytest.raises(OSError, match="stuck writing"):
+        import_june.write(SOURCE, tmp_path)
+    rec.close(firing.MONO0, timeout=30)
+    assert not list(tmp_path.glob("0*"))
