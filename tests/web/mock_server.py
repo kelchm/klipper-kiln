@@ -461,7 +461,8 @@ class Handler(BaseHTTPRequestHandler):
             return
         self.send_response(200 if data else 204)
         self.send_header("Content-Type", mimetypes.guess_type(path)[0] or "application/json")
-        self.send_header("Content-Length", str(len(data or b"")))
+        if data:
+            self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-cache")
         self.end_headers()
         if data:

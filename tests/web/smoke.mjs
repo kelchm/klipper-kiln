@@ -88,9 +88,13 @@ const fill = (selector, value) =>
     `(()=>{const input=document.querySelector('${selector}');input.value=${JSON.stringify(value)};input.dispatchEvent(new Event("input",{bubbles:true}))})()`,
   );
 const mode = (query) => fetch(origin + "/mock?" + query);
-async function layout(name, width) {
+async function layout(name) {
   await wait(60);
-  assert.equal(await evaluate("document.documentElement.scrollWidth"), width, name);
+  assert.equal(
+    await evaluate("document.documentElement.scrollWidth - document.documentElement.clientWidth"),
+    0,
+    name,
+  );
   assert.deepEqual(
     await evaluate(
       `[...document.querySelectorAll("button,dialog[open],.card,.plot,input,select")].filter(e=>e.offsetWidth && (e.getBoundingClientRect().right>innerWidth+1 || e.getBoundingClientRect().left< -1)).map(e=>e.outerHTML.slice(0,100))`,
@@ -117,12 +121,17 @@ try {
     .sessionId;
   for (const domain of ["Runtime", "Log", "Page"]) await send(domain + ".enable");
   await size(320);
-  await send("Page.navigate", { url: origin + "/kiln/?state=ramp" });
+  await send("Page.navigate", { url: origin + "/kiln/?state=ramp&mode=disconnect" });
+  await visible("Status unknown");
+  await click("Stop firing");
+  await mode("mode=normal");
   await visible("Climbing");
+  assert(await evaluate("document.querySelector('dialog').open"));
+  await click("Cancel");
   await until("document.querySelector('.measured')");
   for (const width of [320, 390, 1366]) {
     await size(width);
-    await layout("ramp-" + width, width);
+    await layout("ramp-" + width);
     const sideBySide = await evaluate(`(() => {
       const [left,right] = [...document.querySelector("#now .columns").children].map(el=>el.getBoundingClientRect());
       return right.left >= left.right && right.top === left.top;
@@ -152,10 +161,15 @@ try {
     await visible(text);
     for (const width of [320, 390, 1366]) {
       await size(width);
-      await layout(state + "-" + width, width);
+      await layout(state + "-" + width);
     }
     if (state === "reading_lost" || state === "fault")
       assert.equal(await evaluate("document.querySelector('.number').textContent"), "—");
+    if (state === "fault") {
+      await mode("mode=disconnect");
+      await until("/Last known fault · [0-9]+s ago · No thermocouple reading/.test(document.body.innerText)");
+      await mode("mode=normal");
+    }
     if (state === "stale") {
       assert.equal(await evaluate("document.querySelector('#now .number, #now .stats')"), null);
       await click("Stop firing");
@@ -172,15 +186,22 @@ try {
   await mode("state=idle");
   await click("Review start");
   await evaluate("document.querySelector('dialog input').click()");
+  await fill("dialog select", "4");
+  await visible("Cool to 2,100°F");
   await fill("dialog select", "2");
   await visible("Skips step 1");
   assert(await evaluate("document.querySelector('dialog .primary').disabled"));
   await evaluate("document.querySelector('dialog input').click()");
-  await layout("review", 390);
+  await layout("review");
   await click("Start firing");
   await visible("Climbing · 2");
   await click("Adjust");
-  await layout("adjust", 390);
+  await layout("adjust");
+  await visible("New target · 2,011°F to 2,190°F");
+  for (const endpoint of ["2011", "2190"]) {
+    await fill("dialog .field:last-of-type input", endpoint);
+    assert(await evaluate("[...document.querySelectorAll('dialog button')].some(b=>b.textContent==='Set target' && !b.disabled)"));
+  }
   await click("+5 min");
   await visible("Hold 20 min");
   await click("Adjust");
@@ -204,7 +225,7 @@ try {
   await click("Edit program");
   for (const width of [320, 1366, 390]) {
     await size(width);
-    await layout("editor-" + width, width);
+    await layout("editor-" + width);
   }
   await fill(".editor .fields input", "0");
   assert(await evaluate("document.querySelector('.editor .primary').disabled"));
@@ -228,7 +249,7 @@ try {
   await until("!!document.querySelector('#logbook textarea')");
   for (const width of [320, 1366, 390]) {
     await size(width);
-    await layout("notes-" + width, width);
+    await layout("notes-" + width);
   }
   await click("+ Witness cone");
   await fill("#logbook label:nth-of-type(3) textarea", "Test shelf");

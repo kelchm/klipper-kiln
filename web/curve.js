@@ -1,10 +1,11 @@
-export const fahrenheit = (c) => Math.round((c * 9) / 5 + 32);
+export const fahrenheit = (c, round = Math.round) => round((c * 9) / 5 + 32);
 export const rateF = (c) => Math.round((c * 9) / 5);
 const hundredths = (n) => Math.round(n * 100) / 100;
 export const celsius = (f) => hundredths(((f - 32) * 5) / 9);
 export const rateC = (f) => hundredths((f * 5) / 9);
 export const delta = (wanted, current) => hundredths(celsius(wanted) - current);
-export const degrees = (c) => (c == null ? "—" : fahrenheit(c).toLocaleString("en-US") + "°F");
+export const degrees = (c, round) =>
+  (c == null ? "—" : fahrenheit(c, round).toLocaleString("en-US") + "°F");
 export const rate = (s) => (s.rate_c_per_h == null ? "Full speed" : rateF(s.rate_c_per_h) + "°F/h");
 export function duration(seconds) {
   if (seconds == null) return "—";

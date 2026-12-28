@@ -49,10 +49,11 @@ export function controls(link, report, goNow) {
     if (kind === "abort") {
       if (
         !state.stale &&
-        (shown?.record.id !== state.kiln.record.id ||
+        ((shown && shown.record.id !== state.kiln.record.id) ||
           (!state.kiln.actions.includes("abort") && !pending && !uncertain))
       )
         close();
+      else if (!state.stale && !shown) sheet.shown = state.kiln;
       return;
     }
     if (
@@ -148,7 +149,7 @@ export function controls(link, report, goNow) {
         summary.replaceChildren(
           bold(degrees(plan.peak) + " peak · " + duration(plan.total) + " to heat off"),
           small(
-            (temp > step.target_c ? "Cool" : "Heat") +
+            (n > 1 && p.segments[n - 2].target_c > step.target_c ? "Cool" : "Heat") +
               " to " +
               degrees(step.target_c) +
               " · " +
@@ -241,7 +242,8 @@ export function controls(link, report, goNow) {
         apply.disabled = !(c >= low && c <= high && c !== step.target_c);
       };
       target.oninput();
-      body.append(field("New target · " + degrees(low) + " to " + degrees(high), target), apply);
+      const range = degrees(low, Math.ceil) + " to " + degrees(high, Math.floor);
+      body.append(field("New target · " + range, target), apply);
     }
     if (can("pause"))
       body.append(

@@ -4,7 +4,7 @@ export const merge = (status, delta) => ({ ...status, ...delta });
 
 export function freshness(kiln, anchor, time, ready) {
   const age = anchor ? anchor.eventtime + (time - anchor.sent) - kiln.tick_mono_s : Infinity;
-  const stale = !ready || !Number.isFinite(age) || age > 3;
+  const stale = !ready || !Number.isFinite(age) || age < -1 || age > 3;
   const live =
     !stale &&
     kiln.sensor.valid &&
@@ -41,22 +41,40 @@ export class Link {
     if (!document.hidden && this.ready) this.subscribe();
   }
   view() {
-    return freshness(
+    const state = freshness(
       this.kiln,
       this.anchor,
       now(),
       this.ready && this.socket?.readyState === 1 && !document.hidden,
     );
+    // An invalidated clock can still date the last snapshot, never authorize a command.
+    if (!this.anchor && this.lastTick != null) state.age = now() - this.lastTick;
+    return state;
   }
   paint() {
     const state = this.view();
     this.update(state);
+    // Discard the anchor while probing so ticks cannot start overlapping requests.
+    // A responsive server may itself have an old snapshot. Limit probes to one per 5 s.
+    if (
+      this.anchor &&
+      this.ready &&
+      this.socket?.readyState === 1 &&
+      !document.hidden &&
+      (state.age < -1 || (state.age >= 5 && now() - this.anchor.sent >= 5))
+    ) {
+      this.invalidate();
+      this.subscribe();
+      return;
+    }
     if (!state.stale && this.clockDue) {
       this.clockDue = false;
       this.command("set_clock", { unix: Date.now() / 1000 }).catch((e) => this.report(e.message));
     }
   }
   invalidate() {
+    if (this.anchor && this.kiln)
+      this.lastTick = Math.min(now(), this.anchor.sent + this.kiln.tick_mono_s - this.anchor.eventtime);
     this.generation++;
     this.anchor = null;
     this.paint();
@@ -112,7 +130,8 @@ export class Link {
     if (generation !== this.generation) return;
     const { eventtime, status } = reply;
     if (now() - sent > 1) return this.subscribe();
-    if (!status.kiln || status.webhooks?.state !== "ready") {
+    // A new snapshot with a future tick cannot repair the clock. Back off via reconnect.
+    if (!status.kiln || status.webhooks?.state !== "ready" || status.kiln.tick_mono_s > eventtime + 1) {
       this.socket.close();
       return;
     }
@@ -124,6 +143,7 @@ export class Link {
   reboot() {
     this.cancelPending();
     this.anchor = null;
+    this.lastTick = null;
     this.kiln = null;
     this.clockDue = true;
     this.reset();
@@ -189,7 +209,11 @@ export class Link {
         params = { ...params, expect_change: shown.change };
       }
     }
-    const result = await this.rpc("printer.kiln." + name, params);
+    // Only a normal controller result confirms whether a firing command ran.
+    const result = await this.rpc("printer.kiln." + name, params).catch((error) => {
+      if (shown || name === "abort") throw new Error(unknown);
+      throw error;
+    });
     if (!result?.ok) {
       const error = result?.error;
       throw Object.assign(new Error([error?.text ?? unknown, ...(error?.problems ?? [])].join("\n")), {

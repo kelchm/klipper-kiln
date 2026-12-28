@@ -28,12 +28,12 @@ function phase(k) {
   return k.state === "complete" ? "Complete" : "Cooling";
 }
 
-export function warnings({ stale, kiln: k, live }) {
+export function warnings({ stale, kiln: k, live, age }) {
   if (stale)
     return [
       notice(
         "Stale · Current status unknown",
-        (k?.fault ? "Last known fault · " + k.fault.text + "\n" : "") +
+        (k?.fault ? `Last known fault · ${Math.max(0, Math.floor(age))}s ago · ${k.fault.text}\n` : "") +
           "Check the kiln. Use its front button to stop.",
         true,
       ),

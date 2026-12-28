@@ -179,10 +179,10 @@ test("subscribe rejects a slow anchor and ignores a reply invalidated while hidd
     assert.deepEqual(params, { objects: { kiln: null, webhooks: ["state", "state_message"] } });
     calls++;
     clock.mock.mockImplementation(() => (calls === 1 ? 1100 : 1200));
-    return { eventtime: calls, status: { kiln: ramp, webhooks: { state: "ready" } } };
+    return { eventtime: ramp.tick_mono_s, status: { kiln: ramp, webhooks: { state: "ready" } } };
   };
   await link.subscribe();
-  assert.deepEqual(paints, [{ eventtime: 2, sent: 1.1 }]);
+  assert.deepEqual(paints, [{ eventtime: ramp.tick_mono_s, sent: 1.1 }]);
   const previous = link.subscribe();
   link.invalidate();
   await previous;
@@ -203,4 +203,61 @@ test("firing commands carry the displayed counter and controller problems surviv
   });
   await assert.rejects(link.command("pause", {}, { ...ramp, change: 0 }));
   assert.deepEqual(calls, [["printer.kiln.skip", { expect_change: ramp.change }]]);
+});
+
+for (const age of [-2, 5]) {
+  test(`status age ${age}s disables heat and probes the open socket once`, async (t) => {
+    globalThis.document = { hidden: false };
+    t.after(() => delete globalThis.document);
+    t.mock.method(performance, "now", () => 10000);
+    const link = new Link(() => {});
+    const sent = [];
+    let closed = false;
+    link.socket = {
+      readyState: 1,
+      send: (data) => sent.push(JSON.parse(data).method),
+      close: () => (closed = true),
+    };
+    link.ready = true;
+    link.kiln = ramp;
+    link.anchor = { eventtime: ramp.tick_mono_s + age - 10, sent: 0 };
+    assert(link.view().stale);
+    assert.equal(link.view().temp, null);
+    let expire;
+    t.mock.method(globalThis, "setTimeout", (callback, ms) => {
+      assert.equal(ms, 3000);
+      expire = callback;
+    });
+    link.paint();
+    link.paint();
+    assert.deepEqual(sent, ["printer.objects.subscribe"]);
+    expire();
+    await Promise.resolve();
+    assert(closed);
+  });
+}
+
+test("disconnect preserves the increasing age of the last known fault", (t) => {
+  let time = 10000;
+  t.mock.method(performance, "now", () => time);
+  const link = new Link(() => {});
+  link.kiln = json("status/fault.json").result.status.kiln;
+  link.anchor = { eventtime: link.kiln.tick_mono_s, sent: 9 };
+  link.disconnected();
+  assert.equal(link.view().age, 1);
+  time += 4000;
+  link.invalidate();
+  assert.equal(link.view().age, 5);
+  assert(link.view().stale);
+});
+
+test("a Klippy RPC error leaves firing commands unconfirmed", async () => {
+  const link = new Link();
+  link.view = () => ({ kiln: ramp, stale: false });
+  link.socket = { readyState: 1, send() {} };
+  for (const name of ["pause", "abort"]) {
+    const pending = link.command(name, {}, name === "pause" ? ramp : undefined);
+    link.receive({ id: link.serial, error: { message: "Klippy disconnected" } });
+    await assert.rejects(pending, { message: unknown });
+  }
 });

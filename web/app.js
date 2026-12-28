@@ -70,6 +70,7 @@ function paint(state) {
     stale,
     live,
     k?.fault,
+    stale && k?.fault && Math.floor(age),
     k?.interrupted,
     k?.heatsink_warn && k.heatsink_c,
     k?.levelled_off_c,

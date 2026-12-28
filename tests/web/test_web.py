@@ -31,6 +31,9 @@ def test_static_and_rpc(mock: Server) -> None:
         assert reply.read() == (ROOT / "web/index.html").read_bytes()
     with urlopen(base + "/kiln/records/index.json") as reply:
         assert json.load(reply)["records"][0]["id"] == 4
+    with urlopen(base + "/kiln/records/0042.notes.json") as reply:
+        assert reply.status == 204
+        assert "Content-Length" not in reply.headers
     subprocess.run(["node", str(HERE / "rpc.mjs"), base], check=True, timeout=15)
 
 
