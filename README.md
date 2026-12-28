@@ -109,3 +109,12 @@ tools/                           # Dev tooling.
 - **Trixie defaults to volatile journald storage** (`/usr/lib/systemd/journald.conf.d/40-rpi-volatile-storage.conf`). Without our `99-journald-persistent.conf` drop-in, `journalctl --boot=-1` will return nothing after every crash. The drop-in also forces creation of `/var/log/journal/<machine-id>/`.
 - **Klipper firmware for the F042F6 overflows the 32 KB flash** with default `WANT_*` options enabled. The `WANT_*=n` settings in our kconfig trim ~8 KB worth of accelerometer/load-cell/legacy-display features we don't need.
 - **`make clean` removes both `out/` and `.config`** in newer Klipper — keep a copy of your `.config` somewhere safe (see `firmware/stm32f042f6p6.kconfig`).
+
+## Licence
+
+This repository is under the [MIT License](LICENSE), except for its fonts:
+
+- JetBrains Mono, `tools/fonts/JetBrainsMono-Bold.ttf`, is under the [SIL Open Font License 1.1](tools/fonts/JetBrainsMono.LICENSE). So are the glyphs drawn from it: the large ones in `kiln/panel/fonts.py`, and `config/big-digits.generated.cfg`.
+- The small 5×7 typeface in `kiln/panel/fonts.py` is CC0 1.0.
+
+Klipper is not included here. It is under the GNU GPLv3, and running the controller module inside it makes a combined work that falls under the GPLv3 as a whole.

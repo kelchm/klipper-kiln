@@ -58,7 +58,7 @@ class LCD:
     def __init__(self, glass: Glass):
         self.glass = glass
         self.vram = [bytearray(128) for _ in range(8)]
-        self.all_framebuffers = [(p, bytearray(b"~" * 128), i) for i, p in enumerate(self.vram)]
+        self.sent = [bytearray(b"\xff" * 128) for _ in self.vram]  # so a blank page is sent too
         self.flushes = 0
 
     def init(self) -> None:
@@ -66,7 +66,7 @@ class LCD:
 
     def flush(self) -> None:
         self.flushes += 1
-        for new, old, i in self.all_framebuffers:
+        for i, (new, old) in enumerate(zip(self.vram, self.sent, strict=True)):
             for x in range(0, 128, 16):
                 chunk = new[x : x + 16]
                 if chunk != old[x : x + 16]:
