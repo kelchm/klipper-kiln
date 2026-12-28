@@ -1,21 +1,21 @@
 [Unit]
-Description=Klipper 3D Printer Firmware
-Documentation=https://www.klipper3d.org/
-After=network-online.target
+Description=Klippy, the Klipper host process, running the kiln
 Wants=network-online.target
-StartLimitIntervalSec=600
+After=network-online.target
+# Give up after three crashes in ten minutes instead of looping out of memory.
 StartLimitBurst=3
-
-[Install]
-WantedBy=multi-user.target
+StartLimitIntervalSec=600
 
 [Service]
-Type=simple
 User=klipper
 Group=klipper
-RemainAfterExit=yes
 WorkingDirectory=/home/klipper/klipper
+# Sets KLIPPER_ARGS
 EnvironmentFile=/home/klipper/kiln_data/systemd/klipper.env
 ExecStart=/home/klipper/klippy-env/bin/python $KLIPPER_ARGS
 Restart=on-failure
 RestartSec=10
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
