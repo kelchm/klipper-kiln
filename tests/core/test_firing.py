@@ -178,6 +178,63 @@ def test_a_hold_starts_only_at_temperature() -> None:
     assert [e["event"] for e in kiln.drain_events()] == ["hold_started"]
 
 
+def cool_into_hold(kiln: Kiln, temp: float, goal: float) -> None:
+    """The kiln is too hot for the hold it was just given. Cools it at 60 C/h."""
+    assert "hold_started" not in [e["event"] for e in kiln.drain_events()]
+    k = check_status(kiln)
+    assert (k["state"], k["cooling_ramp"], k["setpoint_c"]) == ("ramp", True, goal)
+    assert kiln.now is not None
+    while temp > goal + 5:
+        kiln.tick(kiln.now + 1, temp)
+        assert (kiln.state, kiln.waiting, kiln.held) == ("ramp", True, 0)
+        assert kiln.setpoint == goal and kiln.drain_events() == []
+        temp -= 1 / 64
+    kiln.tick(kiln.now + 1, temp)
+    (event,) = kiln.drain_events()
+    assert (event["event"], event["temp_c"]) == ("hold_started", goal + 5)
+    assert kiln.state == "hold"
+
+
+def test_a_hold_at_the_highest_target_waits_for_a_hotter_kiln() -> None:
+    """The setpoint can't go above 1230, so it starts on the target. The kiln does not."""
+    kiln = Kiln()
+    kiln.tick(0, 1240)
+    kiln.start(program(seg(None, 1230, 600)))
+    cool_into_hold(kiln, 1240, 1230)
+
+
+def test_a_kiln_that_drifted_in_a_pause_cools_before_the_next_hold() -> None:
+    kiln = Kiln()
+    kiln.tick(0, 600)
+    kiln.start(program(seg(None, 600, 3600), seg(None, 600, 600)))
+    kiln.tick(1, 600.1)
+    kiln.pause()
+    kiln.tick(2, 610)
+    assert kiln.setpoint == 600
+    kiln.drain_events()
+    kiln.adjust_hold(-9999)
+    assert kiln.i == 1
+    cool_into_hold(kiln, 610, 600)
+
+
+@pytest.mark.parametrize(("temp", "target"), [(1240, 1230), (610, 600)])
+def test_a_kiln_too_hot_for_its_hold_must_still_cool(temp: float, target: float) -> None:
+    kiln = Kiln()
+    kiln.tick(0, temp)
+    kiln.start(program(seg(None, target, 600)))
+    for t in range(1, 1500):
+        kiln.tick(t, temp + 0.01 * (t % 2))
+    fault = kiln.status()["fault"]
+    assert fault and fault["code"] == "not_cooling"
+
+
+def test_a_zero_hold_below_the_kiln_is_passed_at_once() -> None:
+    kiln = Kiln()
+    kiln.tick(0, 1240)
+    kiln.start(program(seg(None, 1230), seg(None, 1100, 60)))
+    assert kiln.i == 1 and kiln.state == "ramp"
+
+
 def test_hold_waits_out_a_loss_of_power() -> None:
     run = at(600)
     run.kiln.start(program(seg(None, 600, 3600)))

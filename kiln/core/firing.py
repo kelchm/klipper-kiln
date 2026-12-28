@@ -343,20 +343,22 @@ class Kiln:
         s, cooling = self.plan[i], cools(self.plan, i)
         if i == 0 or s["target_c"] > self.plan[i - 1]["target_c"]:
             self.level = None  # a higher target gets its own try
+        assert self.temp is not None
         at = self._here()
         if self.state == HOLD and abs(self.setpoint - at) <= self.limits.holdback_c:
             at = self.setpoint
         self.i, self.held, self.waiting, self.levelled = i, 0.0, False, False
         self.state, self.setpoint, self.segment_start_c = RAMP, at, at
         goal = self._goal()
-        self.falling = goal < at
+        # `at` can be on the goal with the kiln still above it: 1240 for 1230, or drift in a pause
+        self.falling = goal < (self.temp if at == goal else at)
         if s["target_c"] - goal > self.limits.arrive_c:
             self.short[i + 1] = (goal, s["target_c"])
         self._emit("segment_started")
         past = at <= goal if cooling else at >= goal
         if past and not s["hold_s"]:
             self._next()  # nothing to do
-        elif past and abs(at - goal) <= self.limits.arrive_c:
+        elif past and abs(self.temp - goal) <= self.limits.arrive_c:
             self._begin_hold()
 
     def _end(self, outcome: str) -> None:
