@@ -7,6 +7,7 @@ import {
   check,
   cone,
   cones,
+  deleteButton,
   div,
   el,
   field,
@@ -180,19 +181,15 @@ async function open(ctx, r) {
   }
   if (r.outcome !== "open")
     pane.append(
-      button(
+      deleteButton(
+        ctx,
         "Delete firing",
-        () =>
-          ctx.confirm(
-            "Delete firing " + file + "?",
-            "This removes the record and its notes from the logbook.",
-            "Delete firing",
-            async () => {
-              await ctx.link.command("record_delete", { id: r.id });
-              if (pane.isConnected) back();
-            },
-          ),
-        "link remove connected",
+        "firing " + file,
+        "This removes the record and its notes from the logbook.",
+        async () => {
+          await ctx.link.command("record_delete", { id: r.id });
+          if (pane.isConnected) back();
+        },
       ),
     );
 }

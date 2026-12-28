@@ -4,6 +4,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Literal
 
+from ..core.firing import fahrenheit
+
 Data = dict[str, Any]
 Programs = Sequence[Data]
 Intent = tuple[str, Data]
@@ -26,10 +28,6 @@ CHANGES = {
     "save_changes": "Save to program",
 }
 MANUAL = ("manual_target", "manual_time", "manual")
-
-
-def fahrenheit(c: float) -> int:
-    return round(c * 9 / 5 + 32)
 
 
 def celsius(f: int) -> float:
