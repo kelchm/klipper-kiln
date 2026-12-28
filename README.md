@@ -76,9 +76,12 @@ scripts/                         # Shell scripts.
   duncan-power-watchdog.sh       # vcgencmd polling every 5s → journald.
 
 tools/                           # Dev tooling.
+  generate-small-font.py         # Rebuilds SMALL in kiln/panel/fonts.py.
   rasterize-glyphs.py            # uv-managed script: generates big-digits.generated.cfg
                                  #   from a TTF.
   fonts/                         # Vendored fonts + their licenses.
+    5x8.bdf                      # Public-domain Misc Fixed subset, X.Org font-misc-misc 1.1.3.
+    5x8.LICENSE                  # Upstream COPYING notice.
     JetBrainsMono-Bold.ttf       # SIL OFL; source for the big-digit glyphs.
 ```
 
@@ -119,7 +122,7 @@ tools/                           # Dev tooling.
 This repository is under the [MIT License](LICENSE), except for its fonts and three files of the simulator:
 
 - JetBrains Mono, `tools/fonts/JetBrainsMono-Bold.ttf`, is under the [SIL Open Font License 1.1](tools/fonts/JetBrainsMono.LICENSE). So are the glyphs drawn from it: the large ones in `kiln/panel/fonts.py`, and `config/big-digits.generated.cfg`.
-- The small 5×7 typeface in `kiln/panel/fonts.py` is CC0 1.0.
+- All small panel glyphs, including ▲ and the arrows, come from the [public-domain](tools/fonts/5x8.LICENSE) Misc Fixed 5×8 font in [X.Org font-misc-misc 1.1.3](https://www.x.org/releases/individual/font/font-misc-misc-1.1.3.tar.xz) ([Markus Kuhn’s UCS fonts](https://www.cl.cam.ac.uk/~mgk25/ucs-fonts.html), `5x8.bdf` revision 1.32, 2006-01-05). The [vendored subset](tools/fonts/5x8.bdf) retains the original header, default character and panel glyphs. Run `python tools/generate-small-font.py` to rebuild `SMALL` in `kiln/panel/fonts.py`.
 - `sim/sil/board_sil.c`, `sim/f042.dict` and `sim/host.dict` derive from Klipper v0.13.0 and are under the [GNU GPL, version 3 only](COPYING.GPLv3) (`GPL-3.0-only`). They are for tests and the simulator, and never run on the kiln.
 
 Klipper itself is not included here; `mise run klipper` fetches it. It is under the GNU GPLv3, and running `kiln/` inside stock Klipper makes a combined work that falls under the GPLv3 as a whole.
