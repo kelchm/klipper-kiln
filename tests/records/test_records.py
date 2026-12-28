@@ -1,5 +1,6 @@
 """The recorder and the reader, against docs/contract.md section 6 and a card that misbehaves"""
 
+import copy
 import errno
 import itertools
 import json
@@ -236,6 +237,52 @@ def test_detail_lines_up_with_the_samples(tmp_path: Path, ending: str) -> None:
         window = slice(int(t - 9 - first), int(t + 1 - first))
         assert temp == pytest.approx(sum(detail["temp"][window]) / 10, abs=0.006)
         assert duty == pytest.approx(sum(detail["duty"][window]) / 10, abs=0.006)
+
+
+def test_late_and_missed_ticks_do_not_shift_the_detail(tmp_path: Path) -> None:
+    rec = recorder(tmp_path)
+    firing.begin(rec)
+    for t in range(56):
+        if t != 33:
+            rec.tick(MONO0 + t + 0.1 * (t == 10), 100.0 + t * t, None, t / 100, 30.0)
+    rec.event(MONO0 + 55, firing.event("aborted", 55, reason="web"))
+    record = checked(tmp_path)
+    (detail,) = lines_of(record, "detail")
+    # The tick at 10.1 is after the sample at 10, so it shares a second with the one at 11
+    missing = (10, 33)
+    assert detail["t"] == 55
+    assert detail["temp"] == [None if t in missing else 100.0 + t * t for t in range(56)]
+    assert detail["duty"] == [None if t in missing else t / 100 for t in range(56)]
+    rows = [r for r in record.samples if r[0]]
+    assert [r[0] for r in rows] == [10, 20, 30, 40, 50]
+    for t, temp, _, duty, _ in rows:
+        for value, name in ((temp, "temp"), (duty, "duty")):
+            good = [x for x in detail[name][t - 9 : t + 1] if x is not None]
+            assert value == pytest.approx(sum(good) / len(good), abs=0.006)
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_detail_matches_the_samples_whatever_the_ticks_do(tmp_path: Path, seed: int) -> None:
+    rng = random.Random(seed)
+    rec = recorder(tmp_path)
+    firing.begin(rec)
+    phase = rng.random()
+    for t in range(1, 300):
+        if rng.random() < 0.9:
+            temp = None if rng.random() < 0.1 else rng.uniform(100, 900)
+            rec.tick(MONO0 + t + phase + rng.uniform(-0.45, 0.45), temp, None, rng.random(), 30.0)
+    rec.event(MONO0 + 301, firing.event("faulted", 301, code="internal", text="x"))
+    firing.begin(rec, MONO0 + 301)
+    record = checked(tmp_path)
+    (detail,) = lines_of(record, "detail")
+    first = detail["t"] - len(detail["temp"]) + 1
+    assert 110 < len(detail["temp"]) <= 120
+    rows = [r for r in record.samples if first + 9 <= r[0] <= detail["t"]]
+    assert len(rows) >= 10
+    for t, temp, _, duty, _ in rows:
+        for value, name in ((temp, "temp"), (duty, "duty")):
+            good = [x for x in detail[name][t - 9 - first : t + 1 - first] if x is not None]
+            assert value == (pytest.approx(sum(good) / len(good), abs=0.011) if good else None)
 
 
 def test_no_detail_without_a_reading(tmp_path: Path) -> None:
@@ -570,6 +617,39 @@ def test_what_did_not_fit_is_not_claimed(tmp_path: Path, monkeypatch: pytest.Mon
     record = checked(tmp_path)  # which compares the summary with the lines
     assert not lines_of(record, "aborted") and lines_of(record, "faulted")
     assert index(tmp_path)[1]["outcome"] == "fault"
+
+
+def test_a_refused_event_changes_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Even if the last of the room goes just as the event is handed over"""
+    rec = recorder(tmp_path)
+    drive(rec, 100)
+    assert rec.active
+    append, before = rec.disk.append, copy.deepcopy(vars(rec.active.log))
+    with monkeypatch.context() as patch:
+
+        def tight(op: Any) -> bool:
+            patch.setattr(records, "BUFFER_MAX", rec.disk.held + len(op.data) - 1)
+            return append(op)
+
+        patch.setattr(rec.disk, "append", tight)
+        rec.event(MONO0 + 99, firing.event("aborted", 99, reason="web"))
+    assert vars(rec.active.log) == before
+    assert "no room" in rec.status()["error"]
+
+
+def test_bytes_never_count_twice(tmp_path: Path) -> None:
+    class Data(bytearray):
+        def __iadd__(self, more: Any) -> "Data":  # type: ignore[misc]
+            locked.append(rec.disk.lock.locked())
+            self.extend(more)
+            return self
+
+    locked: list[bool] = []
+    rec = recorder(tmp_path)
+    drive(rec, 5)
+    rec.disk.data = Data()
+    drive(rec, 50, since=5)
+    assert locked and all(locked) and rec.disk.held == rec.disk.queued + len(rec.disk.data)
 
 
 def test_a_firing_that_cannot_be_recorded_says_so(

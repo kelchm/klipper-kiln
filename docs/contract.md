@@ -281,13 +281,13 @@ One JSON value per line. `t` is seconds since the record began, on the monotonic
 | `begin` | `v` 1, `id`, `cols`, `sample_s` 10, `program`, `start_segment`, `continues`, `boot`, `mono`, `unix`, `clock_src`, `info` | First line, `t` 0. `program` is the whole program as started; for a manual hold its `id` and `rev` are null. `continues` is the interrupted firing this one follows, or null. `boot` is the Pi's boot id and `mono` the monotonic time. `info` has `release` and `limits` |
 | `clock` | `unix`, `src` | The time at `t`, and how we know. A line added after `end`, to date a closed record, also has `started`, the date it gives: `round(unix - t)` |
 | `restarted` | `boot`, `mono`, `ended_by` | Recording goes on after a restart. `ended_by` as in `interrupted`, or null if heating was already over |
-| `detail` | `dt` 1, `temp`, `duty` | One value a second for up to 120 s, the last at `t`. Written after `faulted` or `aborted` |
+| `detail` | `dt` 1, `temp`, `duty` | One value a second for up to 120 s, the last at `t`, a whole second. Each is the last reading in the second ending there. Both are null for a second without a tick, and only `temp` for one without a good reading. Written after `faulted` or `aborted` |
 | `end` | `why`, `summary`, `started`, `src` | `why`: `cool` (below 60 °C), `restart`, `superseded` or `time_limit` (72 h after heating) |
 
 - **The program as fired** is the `plan` of the last `adjusted`, or else the program in `begin`.
 - **`summary`:** `outcome`; `peak`, the hottest sample, and `peak_t`; `heating_s`, the `t` of the event that ended heating, or of the last sample before the `restarted` or `end` line if there was none; `total_s`, the last sample; `on_s`, seconds of full power. Times are whole seconds and are `t` as written in the file.
 - **`outcome`** is decided by the first of these and never changes: `heating_done` is `finished`; `faulted` is `fault`; `aborted` is `aborted`, or `interrupted` for the reasons `restart` and `klipper_shutdown`; `restarted` with none of them before it is `interrupted`. If the file has none of these, `end` decides: `why` `restart` (closed at a cold restart) or `superseded` (closed by the next start) is `interrupted`.
-- **During `detail`,** a sample and the one-second values for the same 10 s agree: `temp` is the average of the good readings, null if there were none.
+- **During `detail`,** a sample and the one-second values for the same 10 s agree: `temp` and `duty` are the averages of the values that aren't null, and `temp` is null if there were none.
 - **Gaps:** two samples more than `3 * sample_s` apart (over 30 s) are not joined.
 
 ### Dates

@@ -328,7 +328,7 @@ RECORD_LINES: dict[str, Shape] = {
     "detail": {
         "dt": exactly(1),
         "temp": list_of(nullable(num), 120),
-        "duty": list_of(between(0, 1), 120),
+        "duty": list_of(nullable(between(0, 1)), 120),
     },
     "end": {
         "why": one_of({"cool", "restart", "superseded", "time_limit"}),

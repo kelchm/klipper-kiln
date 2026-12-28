@@ -528,27 +528,22 @@ class Disk:
 
     # From any thread
 
-    def fits(self, size: int, spare: int) -> bool:
-        """Whether there is room for so many bytes. If not, they count as lost."""
+    def append(self, op: _Append) -> bool:
+        """False if there was no room for it. Then it counts as lost."""
         lost = None
-        if self.closing:
-            lost = "Recording was closed"
-        elif self.held + size > BUFFER_MAX - spare:
-            lost = "There was no room left in memory, so part of the recording is lost"
+        with self.lock:  # one step, so what fits can't stop fitting before it is in
+            if self.closing:
+                lost = "Recording was closed"
+            elif self.queued + len(self.data) + len(op.data) > BUFFER_MAX - op.spare:
+                lost = "There was no room left in memory, so part of the recording is lost"
+            else:
+                self.queued += len(op.data)
+                self.appends.append(op)
         if lost and not self.lost:
             self.lost = lost
             self.say("%s", lost)
-        return not lost
-
-    def append(self, op: _Append) -> bool:
-        """False if there was no room for it"""
-        kept = self.fits(len(op.data), op.spare)
-        if kept:
-            with self.lock:
-                self.queued += len(op.data)
-            self.appends.append(op)
         self.kick()
-        return kept
+        return not lost
 
     def run(self, future: Future[Any], job: Callable[[], Any]) -> None:
         with self.lock:
@@ -572,7 +567,8 @@ class Disk:
     @property
     def held(self) -> int:
         """Bytes in memory: those waiting, and those written but not yet forced to the card"""
-        return self.queued + len(self.data)
+        with self.lock:
+            return self.queued + len(self.data)
 
     @property
     def unsaved(self) -> int:
@@ -682,7 +678,6 @@ class Disk:
                     self._skip(op)
                     continue
             if not op.taken:
-                self.data += op.data
                 self._take(op)
             self._write()
             if op.sync:
@@ -692,9 +687,10 @@ class Disk:
             self.appends.popleft()
 
     def _take(self, op: _Append) -> None:
-        op.taken = True
-        with self.lock:
+        with self.lock:  # or its bytes would count twice for a moment
+            self.data += op.data
             self.queued -= len(op.data)
+            op.taken = True
 
     def _skip(self, op: _Append) -> None:
         """There is no file to add to"""
@@ -702,7 +698,8 @@ class Disk:
         if not os.path.exists(os.path.join(self.folder, "deleted", name)):
             self.lost = self.lost or f"{name} is gone, so part of the recording is lost"
             _log("%s is gone", name)
-        self._take(op)
+        with self.lock:
+            self.queued -= len(op.data)
         self.appends.popleft()
 
     def _open(self, op: _Append) -> None:
@@ -791,19 +788,16 @@ class _Active:
     clock_offset: float = 0.0  # unix - mono
     clock_src: str | None = None
     # The 10 s being averaged, which end at `due`
-    due: float = 0
+    due: int = 0
     sync_due: float = 0  # the first sample from here on is forced to the card
-    temps: list[float] = field(default_factory=list)
-    duties: list[float] = field(default_factory=list)
     setpoint: float | None = None
     heatsink: float | None = None
     last_row_temp: float | None = None  # of the last sample there was room for
-    # One-second history
-    detail: deque[tuple[float | None, float]] = field(
-        default_factory=lambda: deque(maxlen=DETAIL_S)
-    )
+    # One-second history: temperature and duty by the second they fell in, which ends at the key,
+    # as a sample's 10 s end at its t. Samples are averages of these, so the two always agree
+    detail: dict[int, tuple[float | None, float]] = field(default_factory=dict)
     detail_due: bool = False
-    ticked: float | None = None  # the t of the last value in `detail`
+    ticked: float | None = None  # the t of the last tick
 
     def __post_init__(self) -> None:
         self.due = math.ceil(self.since / SAMPLE_S) * SAMPLE_S
@@ -1017,14 +1011,14 @@ class Recorder:
             self._resume(mono, temp)
         if a := self.active:
             t = self._reach(a, mono)
-            if a.ticked is not None and t - a.ticked > 2:
-                a.detail.clear()  # it has one value a second or none
             a.ticked = t
-            power = _reading(duty, 4) or 0.0
-            a.detail.append((_reading(temp, 2), _reading(power, 2) or 0.0))
-            a.duties.append(power)
-            if temp is not None:
-                a.temps.append(temp)
+            second = math.ceil(t)
+            if second > a.due - SAMPLE_S:  # else its sample has been written
+                if temp is None and second in a.detail:
+                    temp = a.detail[second][0]
+                a.detail[second] = temp, _reading(duty, 4) or 0.0
+            while (oldest := next(iter(a.detail))) <= second - DETAIL_S:
+                del a.detail[oldest]
             a.setpoint, a.heatsink = _reading(setpoint_c, 2), _reading(heatsink_c, 1)
             if a.detail_due:
                 self._write_detail(a)
@@ -1160,17 +1154,19 @@ class Recorder:
         order."""
         t = max(round(mono - a.mono0, 1), a.log.last_t)
         if t > a.due:
-            if a.duties:
-                self._write_sample(a)
+            self._write_sample(a)
             a.due = math.ceil(t / SAMPLE_S) * SAMPLE_S
         return t
 
     def _write_sample(self, a: _Active) -> None:
-        temp = _reading(sum(a.temps) / len(a.temps), 2) if a.temps else None
-        duty = sum(a.duties) / len(a.duties)
+        window = range(a.due - SAMPLE_S + 1, a.due + 1)
+        found = [a.detail[x] for x in window if x in a.detail]
+        if not found:
+            return
+        temps = [x[0] for x in found if x[0] is not None]
+        temp = _reading(sum(temps) / len(temps), 2) if temps else None
+        duty = sum(x[1] for x in found) / len(found)
         row = [a.due, temp, a.setpoint, round(duty, 2), a.heatsink]
-        a.temps.clear()
-        a.duties.clear()
         # Counted in t, not from the last time: ticks a little early would make that 70 s
         sync = a.due >= a.sync_due
         if sync:
@@ -1182,8 +1178,10 @@ class Recorder:
     def _write_detail(self, a: _Active) -> None:
         a.detail_due = False
         if a.detail:
-            temps, duties = [x[0] for x in a.detail], [x[1] for x in a.detail]
-            line = {"t": a.ticked, "e": "detail", "dt": 1, "temp": temps, "duty": duties}
+            first, last = min(a.detail), max(a.detail)
+            found = [a.detail.get(x, (None, None)) for x in range(first, last + 1)]
+            temps, duties = [_reading(x[0], 2) for x in found], [_reading(x[1], 2) for x in found]
+            line = {"t": last, "e": "detail", "dt": 1, "temp": temps, "duty": duties}
             self._write(a, [line])
 
     @_guarded
@@ -1205,24 +1203,26 @@ class Recorder:
         data = b"".join(dumps(x).encode() + b"\n" for x in lines)  # first: it may refuse one
         kinds = {x["e"] for x in lines if isinstance(x, dict)}
         spare = 0 if kinds & ENDINGS else BUFFER_EVENTS // 10 if kinds else BUFFER_EVENTS
-        if not self.disk.fits(len(data), spare):
+        then = None
+        if listed:
+            log = copy.deepcopy(a.log)  # as it will be, if there is room
+            for x in lines:
+                log.add(x)
+            then = functools.partial(self._list, a.rid, _entry(a.rid, log.head, None, *log.date()))
+        if not self.disk.append(_Append(self._path(a.rid), data, sync, spare, create, then)):
             return False
         for x in lines:
             a.log.add(x)
             if isinstance(x, dict) and x["e"] == "clock":
                 a.clock_src, a.clock_offset = x["src"], x["unix"] - x["t"] - a.mono0
-        then = None
-        if listed:
-            entry = _entry(a.rid, a.log.head, None, *a.log.date())
-            then = functools.partial(self._list, a.rid, entry)
-        return self.disk.append(_Append(self._path(a.rid), data, sync, spare, create, then))
+        return True
 
     def _end(self, a: _Active, mono: float, why: str) -> None:
         self._now_open(None)
-        t = self._reach(a, mono)
+        self._reach(a, mono)
         if a.detail_due:
             self._write_detail(a)
-        self._close(a.rid, a.log, why, t)
+        self._close(a.rid, a.log, why, self._reach(a, mono))  # not before the detail's t
 
     def _close(self, rid: int, log: Log, why: str, t: float | None = None) -> None:
         log.close(why)
