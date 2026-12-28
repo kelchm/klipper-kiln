@@ -150,6 +150,85 @@ def test_shutdown_recovers_by_itself(rig: Rig, how: str) -> None:
     assert "aborted" in rig.named()
 
 
+def test_only_abort_is_accepted_in_a_shutdown(rig: Rig) -> None:
+    """An `acknowledge` was answered with ok, but never recorded, so the notice came back"""
+    rig.heat(300)
+    rig.firing(lambda k: k.kill())
+    rig.world.advance(rig.world.now + 8)
+    commands: dict[str, dict[str, Any]] = {
+        "acknowledge": {},
+        "clear_fault": {},
+        "pause": {},
+        "resume": {},
+        "skip": {},
+        "adjust_hold": {"delta_s": 60},
+        "adjust_target": {"delta_c": 5},
+        "save_changes": {},
+        "start": {"program": "bisque_06"},
+        "manual": {"target_c": 100},
+    }
+    stopped = False
+
+    def go(k: Any) -> None:
+        nonlocal stopped
+        k.wait(5)
+        assert k.status()["interrupted"]
+        if not stopped:
+            stopped = True
+            k.web("emergency_stop")
+            k.wait(0.5)
+            assert k.state == "shutdown"
+            for name, given in commands.items():
+                error = k.web("kiln/" + name, **given)["error"]
+                assert error and error["text"] == "Klipper is restarting", name
+            k.ok("abort")
+            assert k.status()["interrupted"]
+            k.wait(100)
+            raise AssertionError("it did not restart")
+        k.ok("acknowledge")
+        assert k.status()["interrupted"] is None
+
+    rig.run(go)
+    assert rig.named().count("acknowledged") == 1
+
+
+@pytest.mark.parametrize("temp", [300, 30])
+def test_acknowledged_before_the_first_reading(rig: Rig, temp: float) -> None:
+    """The record isn't open again yet, and with a broken thermocouple it never will be"""
+    rig.heat(temp)
+    rig.firing(lambda k: k.kill())
+    rig.world.advance(rig.world.now + 8)
+    rig.world.tc = "open"
+
+    def acknowledge(k: Any) -> None:
+        k.wait(10)
+        s = k.status()
+        assert s["record"]["id"] is None and s["interrupted"]
+        k.ok("acknowledge")
+        assert k.status()["interrupted"] is None
+        k.wait(1)
+        k.kill()
+
+    rig.run(acknowledge)
+    rig.world.advance(rig.world.now + 8)
+    rig.world.tc = "ok"
+
+    def after(k: Any) -> None:
+        assert k.status()["interrupted"] is None
+        k.wait(5)
+        s = k.status()
+        assert s["interrupted"] is None and s["record"]["error"] is None
+        assert s["record"]["id"] == (1 if temp > 60 else None)
+
+    rig.run(after)
+    named = rig.named()
+    assert named.count("acknowledged") == 1
+    assert named[-1] == ("clock" if temp > 60 else "end")
+    times = [x["t"] if isinstance(x, dict) else x[0] for x in rig.lines()]
+    assert times == sorted(times)
+    assert read(str(rig.records / "0001.jsonl")).log.outcome == "interrupted"
+
+
 def test_boards_that_stay_away(rig: Rig, monkeypatch: pytest.MonkeyPatch) -> None:
     """At once three times, then after 10, 30 and 60 s, then every minute. Klipper then leaves out
     its own goodbye, and the recorder still has to work afterwards."""
