@@ -6,7 +6,7 @@ requires-python = ">=3.12"
 dependencies = []
 
 [dependency-groups]
-dev = ["mypy", "pytest", "ruff"]
+dev = ["mypy", "pytest", "pytest-xdist", "ruff"]
 # What klippy itself imports. Klipper v0.13.0's own list pins versions with no ready-made
 # cffi for Python 3.13, so these are newer. Installed by `mise run klipper`.
 klippy = ["cffi", "greenlet", "jinja2", "markupsafe", "pyserial", "python-can", "setuptools"]
@@ -18,7 +18,11 @@ package = false
 testpaths = ["tests"]
 pythonpath = ["."]
 addopts = ["--strict-config", "--strict-markers"]
-filterwarnings = ["error"]
+filterwarnings = [
+  "error",
+  # Klipper's statistics module never closes these
+  "ignore:Exception ignored in. <_io.FileIO name='/proc/:pytest.PytestUnraisableExceptionWarning",
+]
 
 [tool.mypy]
 files = ["kiln", "sim", "tests"]

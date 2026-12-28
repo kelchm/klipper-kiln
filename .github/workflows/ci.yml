@@ -24,4 +24,19 @@ jobs:
       - uses: jdx/mise-action@a5ec3d509d64a7ab52a24d42140b1d69468bb72d # v5.7.1
         with:
           version: 2026.12.20
+      # Without it, the tests that run inside Klipper would be skipped
+      - run: mise run klipper
       - run: mise run check
+
+  # Real klippy processes and Klipper's compiled microcontroller code, in real time
+  process:
+    runs-on: macos-15
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@a5ec3d509d64a7ab52a24d42140b1d69468bb72d # v5.7.1
+        with:
+          version: 2026.12.20
+      - run: mise run test-process
