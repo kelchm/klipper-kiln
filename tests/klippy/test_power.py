@@ -103,6 +103,32 @@ def test_the_expander_opens_it_when_klipper_dies_with_the_ssr_off(rig: Rig) -> N
     assert rig.world.times("expander: shutdown: Missed scheduling")
 
 
+def test_a_start_right_after_a_crash_waits_for_the_old_ssr_command(rig: Rig) -> None:
+    """Klippy is back before the Expander's 5 s are over. Klipper opens the contactor as it
+    connects, but the dead klippy's SSR command goes on for a moment. Found by a random soak."""
+    rig.heat(300)
+    world = rig.world
+
+    def crash(k: Any) -> None:
+        k.wait(0.6)  # so that the next one can start at once: it depends on the last reading
+        assert world.ssr and world.contactor
+        k.kill()
+
+    def after(k: Any) -> None:
+        assert world.ssr and not world.contactor  # what makes this dangerous
+        opened = world.opened_at
+        k.until(lambda: k.web("kiln/manual", target_c=900)["ok"], 0.2, 0.05)
+        k.until(lambda: world.contactor, 5, 0.01)
+        assert not world.ssr
+        closed = world.times("contactor closed")[-1]
+        assert closed - opened >= 2.0
+        k.until(lambda: world.ssr, 5, 0.01)
+        assert world.now - closed >= 1.0
+
+    rig.firing(crash, temp=900)
+    rig.run(after)
+
+
 def test_nothing_else_sets_the_heater(rig: Rig) -> None:
     def go(k: Any) -> None:
         with pytest.raises(Exception, match="Only the kiln module"):
