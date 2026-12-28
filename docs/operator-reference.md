@@ -167,6 +167,8 @@ Click the knob during a ramp or hold. Turn to an action and click to select it.
   Choose **Resume** to continue, or the controller resumes after 2 hours.
 - **Skip step** shows the next target and hold. Hold until **Release to skip**
   and release. Skipping the last step turns heat off.
+- **Abort firing** — hold the knob until
+  **Release to abort**, then release. The front button stops the firing in one press.
 - **Save to program** keeps hold and target edits for future firings. Click
   to save. Otherwise changes apply only to this firing.
 
@@ -185,9 +187,12 @@ Clearing the fault does not restart the firing.
 stays off. Check the kiln and load before deciding whether to start a new
 firing. Selecting a later step skips earlier steps entirely.
 
+When status is over 3 seconds old, the panel turns off the LEDs and shows
+**OFFLINE** with **No fresh data**, **Check the kiln** and **Use front stop**.
+
 | LEDs | Meaning | Sound |
 |---|---|---|
-| Green | Ready, brighter green when finished | Four rising notes at completion |
+| Green | Ready, brighter green when finished | Four rising notes when the kiln reaches its cooling threshold, including after an abort |
 | Amber | Ramp, including controlled cooling | Three rising notes at start, then a chirp at each step change |
 | Orange | Hold or pause | |
 | Teal | Natural cooling | |
@@ -224,6 +229,8 @@ except for **Stop firing**, which may not reach the kiln. Follow the warning
   **Resume** or **Skip step**. Use **Save changes to program** to keep edits.
 - **Stop firing** asks for confirmation. Select **Stop firing** again to end
   the firing. At the kiln, the front button stops it in one press.
+- After correcting the cause of a fault, select **Clear fault**. After a
+  firing finishes or is interrupted, select **Acknowledge**.
 
 Here, adding five minutes changed SlowCool’s first hold from 1 h to 1 h 05 min.
 Check both the time remaining and the highlighted step after an adjustment.
@@ -264,3 +271,4 @@ or Flat). Select **Save observations**.
 - **Don't use `KILN_ESTOP` to stop a program.** It doesn't stop the program runner, which turns the heater back on within seconds. Use the front button, **Abort program** or `KILN_ABORT`.
 - **Stay with the kiln during `PID_CALIBRATE`.** It blocks the front button, the abort commands and the fault watchdog until it ends. Mainsail's emergency stop and the breaker still work.
 - **An overshoot does not trip anything below 1250°C (2282°F).** If the SSR fails on, the kiln keeps heating until the program ends, and a manual hold has no end. Check on it during a firing.
+- **Clicking a program in the legacy LCD menu starts it immediately**, with no review or confirmation. The heatsink fault trips at 80°C (90°C on the new controller). Use the legacy menu or Mainsail to check the cause of a fault or acknowledge it.
