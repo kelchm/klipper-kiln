@@ -1,0 +1,13 @@
+# Replace both placeholders, then see docs/nixos.md. Run sops from nix/, where it
+# looks for this file. These are public keys: safe to commit.
+keys:
+  - &owner REPLACE_WITH_YOUR_AGE_PUBLIC_KEY
+  # The kiln's own key. Never the rpi-nixos fleet key: this Pi leaves the house.
+  - &kiln REPLACE_WITH_THE_KILN_AGE_PUBLIC_KEY
+
+creation_rules:
+  - path_regex: secrets/kiln\.yaml$
+    key_groups:
+      - age:
+          - *owner
+          - *kiln
