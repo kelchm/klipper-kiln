@@ -1,5 +1,6 @@
 """Keeps `mise run soak` working. The long runs are done by hand."""
 
+import logging
 import os
 import signal
 import sys
@@ -12,7 +13,7 @@ import pytest
 
 from kiln.core.firing import COOLING, Kiln, Outputs
 from sim.soak.__main__ import options
-from sim.soak.shared import left_open, open_files, run_one
+from sim.soak.shared import Watch, left_open, open_files, run_one
 from sim.soak.workers import Worker
 
 
@@ -81,6 +82,85 @@ def test_a_crash_is_not_a_kill(klippy: Any, monkeypatch: pytest.MonkeyPatch, tim
     monkeypatch.setattr(klippy.World, "advance", crash)
     result = run_one("klippy", 1)
     assert result.failure and "RuntimeError: planted" in result.failure[1]
+
+
+DOWN = "Can not update MCU '{}' config as it is shutdown"
+
+
+@pytest.mark.parametrize(
+    ("after_kill", "message"),
+    [
+        (False, DOWN.format("expander")),
+        (False, DOWN.format("mcu")),  # right, but nothing was killed yet
+        (True, DOWN.format("expander")),
+        (True, "different config as it is shutdown"),
+    ],
+)
+def test_only_a_board_down_after_a_kill_is_expected(
+    klippy: Any, monkeypatch: pytest.MonkeyPatch, after_kill: bool, message: str
+) -> None:
+    planted: list[str] = []
+    connect = klippy.mcu.MCU._connect
+
+    def fail(board: Any) -> None:
+        if klippy.vsim.WORLD.reconnecting == after_kill and not planted:
+            planted.append(message)
+            raise klippy.mcu.error(message)
+        connect(board)
+
+    monkeypatch.setattr(klippy.mcu.MCU, "_connect", fail)
+    result = run_one("klippy", 1)
+    assert planted and result.failure
+    assert result.failure[0] == "no exception in the log" and message in result.failure[1]
+
+
+def test_a_board_down_once_klipper_is_ready_is_not_expected(
+    klippy: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    planted: list[float] = []
+    published = klippy.World.published
+
+    def fail(world: Any, controller: Any) -> None:
+        published(world, controller)
+        ready = world.printer.get_state_message()[1] == "ready"
+        if world.dead and controller is not world.dead and ready and not planted:
+            planted.append(world.now)
+            try:
+                raise klippy.mcu.error(DOWN.format("mcu"))
+            except klippy.mcu.error:
+                logging.exception("planted")
+
+    monkeypatch.setattr(klippy.World, "published", fail)
+    assert broken("klippy", 1) == "no exception in the log"
+    assert planted
+
+
+KNOWN = "over_setpoint: full speed to a low temperature, then a cooler segment"
+
+
+def test_an_overshoot_into_a_cooler_segment_is_known(klippy: Any) -> None:
+    result = run_one("klippy", 100)
+    assert result.failure is None, result.failure
+    assert KNOWN in [kind for kind, _ in result.trips]
+
+
+@pytest.mark.parametrize("leak", [0.02, 1.0])
+def test_a_welded_ssr_is_not_a_known_overshoot(
+    klippy: Any, monkeypatch: pytest.MonkeyPatch, leak: float
+) -> None:
+    """The soak isn't told of it. The small leak hardly changes how far the kiln overshoots."""
+    look = Watch.look
+
+    def weld(watch: Watch, now: float, core: Kiln) -> None:
+        if core.i == 1:  # the cooler segment
+            watch.plant.leak = leak
+        look(watch, now, core)
+
+    monkeypatch.setattr(Watch, "look", weld)
+    result = run_one("klippy", 100)
+    assert result.failure and result.failure[0] == "no fault without a cause"
+    assert result.failure[1].startswith("over_setpoint")
+    assert not result.trips
 
 
 def test_a_failed_import_belongs_to_its_seed() -> None:

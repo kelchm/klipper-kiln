@@ -39,6 +39,10 @@ SETTLE_S, MIN_OPEN_S, COOL_C = 1.0, 2.0, 60.0
 GONE_S = 5.0 + 0.1 + 0.01
 # Klipper sends an SSR command up to 0.3 s ahead, and the one that turns it off comes after that
 LATE_S = 0.5
+# What Klipper says when it finds a board that shut down after a kill, for each one in sim.cfg
+BOARDS_DOWN = {
+    f"Can not update MCU '{name}' config as it is shutdown" for name in ("mcu", "host", "menu")
+}
 READINGS = ("open", "zero", "frozen")  # as `World.tc` has them
 
 
@@ -52,6 +56,7 @@ class World(vsim.World):
         self.problem: Exception | None = None
         self.died: float | None = None  # killed with the contactor closed, and it still is
         self.dead: Any = None  # the killed controller. The simulator ends its last loop first
+        self.reconnecting = False  # from a kill until Klipper is ready again
         self.ready = 0.0
         self.ended = -math.inf  # when a firing last stopped heating
         self.expected: deque[float] = deque(maxlen=20)  # when an SSR that was asked for comes on
@@ -125,6 +130,7 @@ class World(vsim.World):
         if self.watch.heating:
             self.ended = self.now
         self.watch.restarted()
+        self.reconnecting = True
         self.dead = self.printer.lookup_object("kiln")
         if self.contactor:
             died = self.died = self.now
@@ -231,6 +237,7 @@ class Soak:
         self.lives_since += 1
         world.ready = world.now
         must(self.until(k, lambda: k.state == "ready", 60), "Klipper comes back", k.state)
+        world.reconnecting = False
         if self.watch.latched or rng.random() < 0.7:
             self._came_back(k)
         else:  # at once: the SSR may still be on
@@ -373,8 +380,9 @@ class Soak:
 class Quiet(logging.Handler):
     """Klipper's log. Any exception in it counts, whoever's code it is in"""
 
-    def __init__(self) -> None:
+    def __init__(self, world: World) -> None:
         super().__init__(logging.ERROR)
+        self.world = world
         self.found: list[str] = []
 
     def emit(self, record: logging.LogRecord) -> None:
@@ -383,12 +391,15 @@ class Quiet(logging.Handler):
 
     def _expected(self, e: BaseException | None) -> bool:
         """After a kill the boards have shut down. The module then resets them and tries again"""
-        return isinstance(e, mcu.error) and str(e).endswith("config as it is shutdown")
+        world = self.world
+        connecting = world.printer and world.printer.get_state_message()[1] == "startup"
+        after_kill = world.reconnecting and connecting
+        return bool(after_kill and isinstance(e, mcu.error) and str(e) in BOARDS_DOWN)
 
 
 def scenario(rng: random.Random, folder: Path, result: Result) -> None:
-    soak, quiet = Soak(rng, folder, result), Quiet()
-    world = soak.world
+    soak = Soak(rng, folder, result)
+    world, quiet = soak.world, Quiet(soak.world)
     began = world.now
 
     def published(controller: Any) -> None:

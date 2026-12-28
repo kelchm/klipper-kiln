@@ -19,7 +19,7 @@ from importlib import import_module
 from pathlib import Path
 from typing import Any
 
-from kiln.core.firing import HEATING, Kiln, Program, Segment
+from kiln.core.firing import HEATING, Kiln, Program, Segment, cools
 from kiln.core.programs import check, fill
 from sim.plant import KILNS, Model, Plant
 from tests.contract import shapes
@@ -159,6 +159,7 @@ class Watch:
         self.due: float | None = None  # when the fault for it must have come
         self.lid_at = -math.inf  # when it was last open
         self.lid_until: float | None = None
+        self.on_s = plant.on_s  # of heat, a leaking SSR's too, before it was over the setpoint
 
     def tell(self, now: float, text: str) -> None:
         self.result.story.append(f"{now:10.1f}  {self.plant.thermocouple:7.1f} C  {text}")
@@ -186,6 +187,8 @@ class Watch:
             if now >= self.lid_until:
                 self.plant.lid_w, self.lid_until = 0.0, None
                 self.tell(now, "lid closed")
+        if core.over_since is None:
+            self.on_s = self.plant.on_s
         out, heating, code = core.outputs(), core.state in HEATING, core.fault_code
         must(out.contactor == heating == (out.target_c > 0), "power only in ramp and hold", out)
         must(not self.latched or code == self.latched, "a fault stays until it is cleared", code)
@@ -227,12 +230,25 @@ class Watch:
         lid, slow = now - self.lid_at < LID_S, self.label.startswith("slow")
         if code == "not_cooling" and slow:
             return "slow-cooling kiln" + (" after the lid was open" if lid else "")
-        climbed = (core.segment_start_c or 0.0) <= core.setpoint <= LOW_C
-        if code == "over_setpoint" and climbed and over < MOST_OVER_C:
-            return "full speed to a low temperature"
+        if code == "over_setpoint" and self.plant.on_s == self.on_s:  # no heat since it was over
+            climbed = (core.segment_start_c or 0.0) <= core.setpoint <= LOW_C
+            if climbed and over < MOST_OVER_C:
+                return "full speed to a low temperature"
+            if self._cools_after_climb(core):
+                return "full speed to a low temperature, then a cooler segment"
         if code in ("not_cooling", "over_setpoint", "not_heating") and lid:
             return "the lid was open"
         return "slower than planned" if code == "run_time" else None
+
+    def _cools_after_climb(self, core: Kiln) -> bool:
+        """The same overshoot, but the next segment already takes the setpoint down. So it counts
+        from the top of the climb, and the kiln was never hotter than that explains."""
+        i, plan = core.i, core.plan
+        if not cools(plan, i) or cools(plan, i - 1) or i < (core.start_segment or 1):
+            return False  # the climb has to be part of this firing
+        top = plan[i - 1]["target_c"]
+        cold = (core.start_c or 0.0) <= top <= LOW_C
+        return cold and (core.peak or 0.0) < top + MOST_OVER_C
 
 
 # ---- records
