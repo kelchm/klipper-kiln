@@ -1,20 +1,31 @@
 {
-  "about": "'given' names the status fixture the kiln is in. 'gcode' is null for web-only commands.",
+  "about": "'given' names the status fixture the kiln is in. 'gcode' is null for web-only commands. 'deleted_rev' is the rev in <id>.json.deleted, if there is one. The program files are those in programs/valid.",
   "cases": [
     {
       "about": "Start a program from its first segment",
       "given": "idle",
       "method": "printer.kiln.start",
-      "params": {"program": "glaze_6_slow_cool", "rev": 3, "expect_change": 52000},
-      "gcode": "KILN_START PROGRAM=glaze_6_slow_cool REV=3 EXPECT_CHANGE=52000",
+      "params": {
+        "program": "glaze_6_slow_cool",
+        "rev": 3,
+        "digest": "e50d2ecf6f293395",
+        "expect_change": 52000
+      },
+      "gcode": "KILN_START PROGRAM=glaze_6_slow_cool REV=3 DIGEST=e50d2ecf6f293395 EXPECT_CHANGE=52000",
       "reply": {"ok": true, "change": 52002, "error": null}
     },
     {
       "about": "Start part way, after an interruption",
       "given": "interrupted",
       "method": "printer.kiln.start",
-      "params": {"program": "glaze_6_slow_cool", "segment": 3, "rev": 3, "expect_change": 871300},
-      "gcode": "KILN_START PROGRAM=glaze_6_slow_cool SEGMENT=3 REV=3 EXPECT_CHANGE=871300",
+      "params": {
+        "program": "glaze_6_slow_cool",
+        "segment": 3,
+        "rev": 3,
+        "digest": "e50d2ecf6f293395",
+        "expect_change": 871300
+      },
+      "gcode": "KILN_START PROGRAM=glaze_6_slow_cool SEGMENT=3 REV=3 DIGEST=e50d2ecf6f293395 EXPECT_CHANGE=871300",
       "reply": {"ok": true, "change": 871302, "error": null}
     },
     {
@@ -29,8 +40,13 @@
       "about": "Start from an old view",
       "given": "idle",
       "method": "printer.kiln.start",
-      "params": {"program": "glaze_6_slow_cool", "rev": 3, "expect_change": 51999},
-      "gcode": "KILN_START PROGRAM=glaze_6_slow_cool REV=3 EXPECT_CHANGE=51999",
+      "params": {
+        "program": "glaze_6_slow_cool",
+        "rev": 3,
+        "digest": "e50d2ecf6f293395",
+        "expect_change": 51999
+      },
+      "gcode": "KILN_START PROGRAM=glaze_6_slow_cool REV=3 DIGEST=e50d2ecf6f293395 EXPECT_CHANGE=51999",
       "reply": {
         "ok": false,
         "change": 52000,
@@ -45,8 +61,34 @@
       "about": "The program was edited after it was shown",
       "given": "idle",
       "method": "printer.kiln.start",
-      "params": {"program": "glaze_6_slow_cool", "rev": 2, "expect_change": 52000},
-      "gcode": "KILN_START PROGRAM=glaze_6_slow_cool REV=2 EXPECT_CHANGE=52000",
+      "params": {
+        "program": "glaze_6_slow_cool",
+        "rev": 2,
+        "digest": "2b5479f8d1035054",
+        "expect_change": 52000
+      },
+      "gcode": "KILN_START PROGRAM=glaze_6_slow_cool REV=2 DIGEST=2b5479f8d1035054 EXPECT_CHANGE=52000",
+      "reply": {
+        "ok": false,
+        "change": 52000,
+        "error": {
+          "code": "conflict",
+          "text": "This program was changed since you opened it",
+          "problems": []
+        }
+      }
+    },
+    {
+      "about": "The file was edited in Mainsail after it was shown: the same rev, another digest",
+      "given": "idle",
+      "method": "printer.kiln.start",
+      "params": {
+        "program": "glaze_6_slow_cool",
+        "rev": 3,
+        "digest": "cded16bd37140088",
+        "expect_change": 52000
+      },
+      "gcode": "KILN_START PROGRAM=glaze_6_slow_cool REV=3 DIGEST=cded16bd37140088 EXPECT_CHANGE=52000",
       "reply": {
         "ok": false,
         "change": 52000,
@@ -367,6 +409,7 @@
           {
             "id": "glaze_6_slow_cool",
             "rev": 3,
+            "digest": "e50d2ecf6f293395",
             "name": "SlowCool",
             "cone": "6",
             "peak_c": 1204.44,
@@ -389,6 +432,7 @@
         "ok": true,
         "change": 52000,
         "error": null,
+        "digest": "e50d2ecf6f293395",
         "program": {
           "format": 1,
           "id": "glaze_6_slow_cool",
@@ -463,6 +507,41 @@
           "format": 1,
           "id": "drying",
           "rev": 1,
+          "name": "Drying",
+          "cone": null,
+          "notes": "",
+          "cool_to_c": null,
+          "segments": [
+            {"rate_c_per_h": null, "target_c": 93.33, "hold_s": 0, "label": ""}
+          ]
+        }
+      }
+    },
+    {
+      "about": "Save a new program with the id of a deleted one: rev carries on, so no rev is used twice",
+      "given": "idle",
+      "deleted_rev": 4,
+      "method": "printer.kiln.program_save",
+      "params": {
+        "program": {
+          "format": 1,
+          "id": "drying",
+          "name": "Drying",
+          "segments": [
+            {"rate_c_per_h": null, "target_c": 93.33}
+          ],
+          "rev": 0
+        }
+      },
+      "gcode": null,
+      "reply": {
+        "ok": true,
+        "change": 52000,
+        "error": null,
+        "program": {
+          "format": 1,
+          "id": "drying",
+          "rev": 5,
           "name": "Drying",
           "cone": null,
           "notes": "",

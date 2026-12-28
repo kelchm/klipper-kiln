@@ -1,6 +1,7 @@
 """Checks every fixture against docs/contract.md. The fixtures are what the module, the panel and
 the web page are built against, so they must be right and stay complete."""
 
+import hashlib
 import importlib
 import itertools
 import json
@@ -25,6 +26,7 @@ REQUIRED_STATUS = {
     "complete",
     "fault",
     "interrupted",
+    "restarted_fault",
     "stale",
 }
 
@@ -78,6 +80,7 @@ def test_contract_documents_every_name() -> None:
     documented = [*s.PROGRAM, *s.SEGMENT, *s.STATUS, *s.LIMITS, *s.EVENT, *s.EVENT_FIELDS]
     documented += [*s.COMMANDS, *s.ERROR_CODES, *s.FAULTS, *s.ABORT_REASONS, *s.RESTART_REASONS]
     documented += [*s.RECORD_LINES, *s.SUMMARY, *s.NOTES, *s.INDEX_ENTRY, *s.CLOCK_RANK]
+    documented += [a for required, optional, _ in s.COMMANDS.values() for a in required | optional]
     documented += [f for shape in (s.EVENT_FIELDS | s.RECORD_LINES).values() for f in shape]
     assert [n for n in documented if f"`{n}`" not in CONTRACT and f'"{n}"' not in CONTRACT] == []
 
@@ -99,9 +102,9 @@ def problems(program: dict[str, Any]) -> list[str]:
     return found
 
 
-def nominal_s(segments: list[dict[str, Any]]) -> float:
-    total, at, before = 0.0, 20.0, 0.0
-    for segment in segments:
+def nominal_s(segments: list[dict[str, Any]], start: int = 1, at: float = 20.0) -> float:
+    total, before = 0.0, segments[start - 2]["target_c"] if start > 1 else 0.0
+    for segment in segments[start - 1 :]:
         target = segment["target_c"]
         if target > at or target < before:
             total += abs(target - at) / (segment["rate_c_per_h"] or 200) * 3600
@@ -109,6 +112,14 @@ def nominal_s(segments: list[dict[str, Any]]) -> float:
         before = target
         total += segment.get("hold_s", 0)
     return total
+
+
+def digest(program: dict[str, Any]) -> str:
+    """Of the program as loaded: left-out fields are filled in"""
+    segments = [s.SEGMENT_DEFAULTS | x for x in program["segments"]]
+    whole = s.PROGRAM_DEFAULTS | program | {"segments": segments}
+    canonical = json.dumps(whole, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode()).hexdigest()[:16]
 
 
 @pytest.mark.parametrize("name", names("programs/valid"))
@@ -190,23 +201,52 @@ def test_status_agrees_with_itself(name: str) -> None:
     assert not k["cooling_ramp"] or k["state"] == "ramp"
     assert (k["ended_by"] is not None) == (k["outcome"] == "aborted")
     assert k["state"] != "complete" or k["outcome"] == "finished"
-    assert k["heatsink_warn"] == (k["heatsink_c"] > k["limits"]["heatsink_warn_c"])
+    hot = k["heatsink_c"] is not None and k["heatsink_c"] > k["limits"]["heatsink_warn_c"]
+    assert k["heatsink_warn"] == hot
 
     fired = k["name"] is not None
     for key in ("start_segment", "start_c", "segment", "peak_c", "segment_start_c"):
         assert (k[key] is not None) == fired, key
     assert bool(k["plan"]) == fired
     assert (k["program"] is None) == (k["rev"] is None)
-    assert (k["outcome"] is None) == (heating or not fired)
+    if fired:
+        assert (k["outcome"] is None) == heating
+    else:  # only a fault from before a restart
+        assert k["outcome"] == ("fault" if k["fault"] else None)
     if fired:
         assert 1 <= k["start_segment"] <= k["segment"] <= len(k["plan"])
-        assert k["elapsed_s"] < k["limit_s"]
+        timed_out = k["fault"] is not None and k["fault"]["code"] == "run_time"
+        assert (k["elapsed_s"] >= k["limit_s"]) == timed_out
         assert all(1 <= x["segment"] <= len(k["plan"]) for x in k["short"])
     if k["state"] == "hold":
-        expected = k["levelled_off_c"] or k["plan"][k["segment"] - 1]["target_c"]
-        assert k["setpoint_c"] == expected
+        level, target = k["levelled_off_c"], k["plan"][k["segment"] - 1]["target_c"]
+        assert k["setpoint_c"] == (target if level is None else level)
     if heating:
+        hold_s = k["plan"][k["segment"] - 1]["hold_s"]
+        assert k["hold_left_s"] <= hold_s
+        assert k["state"] == "hold" or k["hold_left_s"] == hold_s
         assert abs(k["setpoint_c"] - k["temp_c"]) <= k["limits"]["holdback_c"]
+
+
+@each_status
+def test_run_time_limit(name: str) -> None:
+    """Fixed at the start. Only a longer hold moves it, never a pause."""
+    k = KILN[name]
+    plan, longer = [dict(x) for x in k["plan"]], 0
+    holds = [e for e in k["events"] if e["event"] == "adjusted" and e["what"] == "hold_s"]
+    for e in reversed(holds):  # back to the program as started
+        plan[e["segment"] - 1]["hold_s"] = e["old"]
+        longer += max(0, e["new"] - e["old"])
+    at_start = 0
+    if plan:
+        at_start = round(3 * 3600 + 1.5 * nominal_s(plan, k["start_segment"], k["start_c"]))
+    assert k["limit_s"] == at_start + longer
+
+
+def test_a_pause_does_not_move_the_limit() -> None:
+    assert KILN["paused"]["elapsed_s"] > KILN["ramp"]["elapsed_s"]
+    assert KILN["paused"]["limit_s"] == KILN["ramp"]["limit_s"] == 89468
+    assert KILN["hold"]["changed"] and KILN["hold"]["limit_s"] == 89468 + 600
 
 
 @each_status
@@ -271,6 +311,8 @@ def test_special_states() -> None:
     assert KILN["levelled_off"]["levelled_off_c"] is not None
     assert KILN["complete"]["short"]  # a missed target is still shown at the end
     assert KILN["interrupted"]["interrupted"] and KILN["interrupted"]["name"] is None
+    both = KILN["restarted_fault"]  # the fault comes first, the interruption stays visible
+    assert both["fault"] and both["interrupted"] and both["name"] is None and not both["events"]
     assert KILN["manual"]["program"] is None and KILN["manual"]["name"] == "Manual"
     assert KILN["controlled_cooling"]["cooling_ramp"]
     assert not KILN["reading_lost"]["sensor"]["valid"] and KILN["reading_lost"]["contactor"]
@@ -291,6 +333,7 @@ def test_adjusted_plan_holds_the_new_value() -> None:
     assert {e["what"] for e in adjusted} == {"hold_s", "target_c"}
     for e in adjusted:
         assert e["plan"][e["segment"] - 1][e["what"]] == e["new"] != e["old"]
+        assert s.SEGMENT[e["what"]](e["new"]) and s.SEGMENT[e["what"]](e["old"])
 
 
 # ---- commands
@@ -346,13 +389,45 @@ def test_abort_is_always_accepted() -> None:
     assert old and all(c["reply"]["change"] > KILN[c["given"]]["change"] for c in old)
 
 
+def test_start_checks_rev_and_digest_against_the_file() -> None:
+    refused = set()
+    for case in CASES:
+        error, params = case["reply"]["error"], case["params"]
+        if not case["method"].endswith(".start") or (error and error["code"] != "conflict"):
+            continue
+        program = load(f"programs/valid/{params['program']}.json")
+        shown = {k: params[k] for k in ("rev", "digest") if k in params}
+        file = {"rev": program["rev"], "digest": digest(program)}
+        assert s.digest(shown.get("digest", file["digest"]))
+        differs = {k for k in shown if shown[k] != file[k]}
+        assert bool(differs) == bool(error)
+        refused.add(frozenset(differs))
+    # Nothing different, both, and an edit in Mainsail that left rev alone
+    assert refused == {frozenset(), frozenset({"rev", "digest"}), frozenset({"digest"})}
+
+
+def test_digest_follows_every_edit() -> None:
+    program = load("programs/valid/drying.json")
+    filled = s.PROGRAM_DEFAULTS | program
+    assert digest(filled) == digest(program)
+    assert digest(filled | {"rev": 1}) != digest(program)
+    hotter = [{**program["segments"][0], "target_c": 98.89}]
+    assert digest(filled | {"segments": hotter}) != digest(program)
+
+
 def test_command_payloads() -> None:
+    recreated = 0
     for case in CASES:
         reply = case["reply"]
         if "program" in reply:
             assert s.mismatches(reply["program"], s.PROGRAM) == []
         if case["method"].endswith("program_save") and reply["ok"]:
-            assert reply["program"]["rev"] == case["params"]["program"]["rev"] + 1
+            sent, deleted = case["params"]["program"]["rev"], case.get("deleted_rev", 0)
+            assert reply["program"]["rev"] == (sent or deleted) + 1
+            recreated += deleted > 0
+        if "digest" in reply:
+            assert reply["digest"] == digest(reply["program"])
+            assert "digest" not in reply["program"]  # it is never in the file
         if case["method"].endswith("record_notes"):
             notes = {k: v for k, v in case["params"].items() if k != "id"}
             assert s.mismatches(notes, s.NOTES) == []
@@ -363,7 +438,9 @@ def test_command_payloads() -> None:
                 "peak_c": max(x["target_c"] for x in program["segments"]),
                 "nominal_s": round(nominal_s(program["segments"])),
                 "segments": len(program["segments"]),
+                "digest": digest(program),
             }
+    assert recreated
 
 
 # ---- records
@@ -387,8 +464,14 @@ def named(found: list[Any], *kinds: str) -> list[dict[str, Any]]:
 @each_record
 def test_record_lines(name: str) -> None:
     found = lines(name)
-    assert found[0]["e"] == "begin" and found[0]["id"] == int(name) and found[0]["t"] == 0
+    assert found[0]["id"] == int(name)
+    check_lines(found)
+
+
+def check_lines(found: list[Any]) -> None:
+    assert found[0]["e"] == "begin" and found[0]["t"] == 0
     assert len(named(found, "begin")) == 1
+    ended = False
     for x in found:
         if isinstance(x, list):
             t, temp, setpoint, duty, heatsink = x
@@ -398,12 +481,60 @@ def test_record_lines(name: str) -> None:
             event = {("event" if k == "e" else k): v for k, v in x.items() if k != "t"}
             assert s.is_event(event), x
         else:
-            shape = {"t": s.num, "e": s.text, **s.RECORD_LINES[x["e"]]}
-            assert s.mismatches(x, shape) == []
+            late = ended and x["e"] == "clock"
+            shape = s.LATE_CLOCK if late else s.RECORD_LINES[x["e"]]
+            assert s.mismatches(x, {"t": s.num, "e": s.text, **shape}) == []
+            assert not late or x["started"] == round(x["unix"] - x["t"])
+            ended = ended or x["e"] == "end"
     times = [x[0] if isinstance(x, list) else x["t"] for x in found]
     assert times == sorted(times)
     for x in named(found, "detail"):
         assert len(x["temp"]) == len(x["duty"])
+
+
+def test_a_closed_record_can_be_dated_later() -> None:
+    closed = lines("0003")
+    late = {"t": 700.4, "e": "clock", "unix": 1798973800.4, "src": "browser", "started": 1798973100}
+    check_lines([*closed, late])
+    undated = {k: v for k, v in late.items() if k != "started"}
+    wrong: list[list[Any]] = [[*closed, undated], [*closed[:-1], late, closed[-1]]]
+    for found in [*wrong, [*closed, {**late, "started": True}]]:
+        with pytest.raises(AssertionError):
+            check_lines(found)
+
+
+@each_record
+def test_setpoint_waits_for_the_kiln(name: str) -> None:
+    """A sample's setpoint is the one at t and its temperature an average, so it lags a little"""
+    found = lines(name)
+    holdback = found[0]["info"]["limits"]["holdback_c"]
+    for x in found:
+        if isinstance(x, list):
+            if x[1] is not None and x[2] is not None:
+                assert abs(x[2] - x[1]) <= holdback + 2, x
+        elif None not in (x.get("setpoint_c"), x.get("temp_c")):
+            assert abs(x["setpoint_c"] - x["temp_c"]) <= holdback + 0.01, x
+
+
+def test_detail_agrees_with_the_samples() -> None:
+    compared = nulls = 0
+    for name in EXPECTED:
+        found = lines(name)
+        samples = {x[0]: x for x in found if isinstance(x, list)}
+        for detail in named(found, "detail"):
+            first = detail["t"] - len(detail["temp"]) + 1
+            pairs = zip(detail["temp"], detail["duty"], strict=True)
+            second = dict(enumerate(pairs, first))
+            for t, sample in samples.items():
+                window = [second[x] for x in range(t - 9, t + 1) if x in second]
+                good = [temp for temp, _ in window if temp is not None]
+                if len(window) == 10:
+                    compared += 1
+                    nulls += 10 - len(good)
+                    assert (sample[1] is None) == (not good)
+                    assert not good or sample[1] == pytest.approx(sum(good) / len(good), abs=0.006)
+                    assert sample[3] == pytest.approx(sum(d for _, d in window) / 10, abs=0.006)
+    assert compared >= 5 and nulls
 
 
 def test_records_cover_every_kind_of_line() -> None:
@@ -418,7 +549,31 @@ def outcome(found: list[Any]) -> str | None:
         if x["e"] == "aborted":
             return "interrupted" if x["reason"] in s.RESTART_REASONS else "aborted"
         return {"heating_done": "finished", "faulted": "fault", "restarted": "interrupted"}[x["e"]]
+    if any(x["why"] in ("restart", "superseded") for x in named(found, "end")):
+        return "interrupted"
     return None
+
+
+@pytest.mark.parametrize(
+    ("last", "expected"),
+    [
+        ([], None),
+        ([{"e": "end", "why": "restart"}], "interrupted"),
+        ([{"e": "end", "why": "superseded"}], "interrupted"),
+        ([{"e": "aborted", "reason": "klipper_shutdown"}], "interrupted"),
+        ([{"e": "aborted", "reason": "web"}, {"e": "end", "why": "superseded"}], "aborted"),
+        ([{"e": "heating_done"}, {"e": "end", "why": "restart"}], "finished"),
+        ([{"e": "faulted"}, {"e": "restarted"}, {"e": "end", "why": "restart"}], "fault"),
+    ],
+)
+def test_outcome(last: list[Any], expected: str | None) -> None:
+    assert outcome([{"e": "begin"}, [0, 21.4, 21.4, 0.0, 21.0], *last]) == expected
+
+
+def test_a_cold_restart_closes_the_record_as_interrupted() -> None:
+    found = lines("0003")
+    assert not named(found, "heating_done", "aborted", "faulted", "restarted")
+    assert found[-1]["why"] == "restart" and outcome(found) == "interrupted"
 
 
 @each_record
@@ -473,6 +628,10 @@ def test_record_summary(name: str) -> None:
         assert (summary["peak"], summary["peak_t"]) == (round(hottest[1], 1), hottest[0])
         assert summary["outcome"] == EXPECTED[name]["outcome"]
         assert summary["total_s"] == rows[-1][0] >= summary["heating_s"]
+        ending = named(found, "heating_done", "aborted", "faulted")
+        stop = named(found, "restarted", "end")[0]["t"]
+        last = max(r[0] for r in rows if r[0] <= stop)
+        assert summary["heating_s"] == (round(ending[0]["t"]) if ending else last)
         assert summary["on_s"] == round(sum(r[3] * 10 for r in rows))
         assert (end["started"], end["src"]) == (EXPECTED[name]["started"], EXPECTED[name]["clock"])
         assert end["why"] != "cool" or rows[-1][1] < 60

@@ -1,0 +1,9 @@
+{"v":1,"id":4,"t":0,"e":"begin","cols":["t","temp","setpoint","duty","heatsink"],"sample_s":10,"program":{"format":1,"id":null,"rev":null,"name":"Manual","cone":null,"notes":"","cool_to_c":null,"segments":[{"rate_c_per_h":null,"target_c":93.33,"hold_s":14400,"label":""}]},"start_segment":1,"continues":3,"boot":"5b0e6c1e-0003","mono":700.0,"unix":1798973200,"clock_src":"unset","info":{"release":"0f8d726","limits":{"min_target_c":20.0,"max_target_c":1230.0,"nudge_c":50.0,"min_rate_c_per_h":1.0,"max_rate_c_per_h":3000.0,"max_segments":20,"max_hold_s":86400,"max_program_s":259200,"manual_hold_s":14400,"pause_max_s":7200,"holdback_c":15.0,"arrive_c":5.0,"heatsink_warn_c":80.0,"heatsink_max_c":90.0}}}
+{"t":0,"e":"clock","unix":1798973200,"src":"unset"}
+{"t":0,"e":"started","change":9001,"elapsed_s":0,"temp_c":55.1,"setpoint_c":55.1,"segment":1,"program":null,"name":"Manual","rev":null}
+{"t":0,"e":"segment_started","change":9002,"elapsed_s":0,"temp_c":55.1,"setpoint_c":55.1,"segment":1}
+[0,55.1,55.1,0.0,24.1]
+[10,58.4,73.4,1.0,24.3]
+[20,62.6,77.6,1.0,24.8]
+[30,67.0,82.0,1.0,25.2]
+[40,71.

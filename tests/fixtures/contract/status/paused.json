@@ -1,5 +1,5 @@
 {
-  "about": "Paused while climbing: stays at the temperature it had, for up to 2 hours",
+  "about": "Paused while climbing: stays at the temperature it had, for up to 2 hours. limit_s does not move",
   "expect": {"stale": false, "reading_live": true},
   "result": {
     "eventtime": 734210.3,
@@ -52,7 +52,7 @@
         "peak_c": 681.4,
         "elapsed_s": 20900,
         "hold_left_s": 900,
-        "limit_s": 90368,
+        "limit_s": 89468,
         "cool_to_c": 100.0,
         "fault": null,
         "contactor": true,

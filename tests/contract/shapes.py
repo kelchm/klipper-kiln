@@ -59,6 +59,11 @@ def count(low: int = 0) -> Check:
     return lambda v: whole(v) and v >= low
 
 
+def exactly(n: int) -> Check:
+    """Not just `v == n`, which true passes for 1"""
+    return lambda v: whole(v) and v == n
+
+
 def one_of(options: Any) -> Check:
     return lambda v: isinstance(v, str) and v in options
 
@@ -71,6 +76,10 @@ def list_of(check: Check, most: int | None = None) -> Check:
     return lambda v: (
         isinstance(v, list) and (most is None or len(v) <= most) and all(check(x) for x in v)
     )
+
+
+def digest(v: Any) -> bool:
+    return text(v) and re.fullmatch(r"[0-9a-f]{16}", v) is not None
 
 
 def obj(shape: Shape) -> Check:
@@ -94,7 +103,7 @@ SEGMENT: Shape = {
 }
 PLAN = list_of(obj(SEGMENT), 20)
 PROGRAM: Shape = {
-    "format": lambda v: v == 1,
+    "format": exactly(1),
     "id": lambda v: text(v) and re.fullmatch(r"[a-z0-9][a-z0-9_]{0,31}", v) is not None,
     "rev": count(),
     "name": lambda v: text(v) and 1 <= len(v) <= 24 and v.isprintable(),
@@ -161,7 +170,7 @@ LIMITS: Shape = {
 }
 
 COMMANDS = {  # name: (required arguments, optional arguments, extra fields in the reply)
-    "start": ({"program"}, {"segment", "rev"}, set()),
+    "start": ({"program"}, {"segment", "rev", "digest"}, set()),
     "manual": ({"target_c"}, {"hold_s"}, set()),
     "abort": (set(), set(), set()),
     "pause": (set(), set(), set()),
@@ -173,7 +182,7 @@ COMMANDS = {  # name: (required arguments, optional arguments, extra fields in t
     "clear_fault": (set(), set(), set()),
     "save_changes": (set(), set(), {"rev"}),
     "programs": (set(), set(), {"programs", "bad"}),
-    "program_get": ({"id"}, set(), {"program"}),
+    "program_get": ({"id"}, set(), {"program", "digest"}),
     "program_save": ({"program"}, set(), {"program"}),
     "program_delete": ({"id", "rev"}, set(), set()),
     "record_notes": (
@@ -301,10 +310,10 @@ SUMMARY: Shape = {
 CLOCK = one_of(CLOCK_RANK)
 RECORD_LINES: dict[str, Shape] = {
     "begin": {
-        "v": lambda v: v == 1,
+        "v": exactly(1),
         "id": count(1),
         "cols": lambda v: v == SAMPLE_COLUMNS,
-        "sample_s": lambda v: v == 10,
+        "sample_s": exactly(10),
         "program": obj(FIRED_PROGRAM),
         "start_segment": count(1),
         "continues": nullable(count(1)),
@@ -317,7 +326,7 @@ RECORD_LINES: dict[str, Shape] = {
     "clock": {"unix": num, "src": CLOCK},
     "restarted": {"boot": text, "mono": num, "ended_by": nullable(one_of(RESTART_REASONS))},
     "detail": {
-        "dt": lambda v: v == 1,
+        "dt": exactly(1),
         "temp": list_of(nullable(num), 120),
         "duty": list_of(between(0, 1), 120),
     },
@@ -328,6 +337,8 @@ RECORD_LINES: dict[str, Shape] = {
         "src": nullable(CLOCK),
     },
 }
+# Only in a line added after "end", to date a closed record
+LATE_CLOCK: Shape = {**RECORD_LINES["clock"], "started": num}
 INDEX_ENTRY: Shape = {
     "id": count(1),
     "program": nullable(text),

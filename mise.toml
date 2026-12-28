@@ -51,6 +51,12 @@ if [ "$(git -C "$KLIPPER_DIR" rev-parse --verify -q HEAD 2>/dev/null)" != "$KLIP
   git -C "$KLIPPER_DIR" fetch -q --depth 1 "$KLIPPER_REPO" "$KLIPPER_COMMIT"
   git -C "$KLIPPER_DIR" checkout -q --detach "$KLIPPER_COMMIT"
 fi
+changes=$(git -C "$KLIPPER_DIR" status --porcelain --untracked-files=normal)
+if [ -n "$changes" ]; then
+  printf 'Klipper in %s has local changes, so it is not %s. Delete the folder and run this again:\n%s\n' \
+    "$KLIPPER_DIR" "$KLIPPER_VERSION" "$changes" >&2
+  exit 1
+fi
 uv sync --locked --inexact --group klippy
 echo "Klipper $KLIPPER_VERSION ($KLIPPER_COMMIT) is in $KLIPPER_DIR"
 '''
