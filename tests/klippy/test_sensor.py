@@ -259,6 +259,80 @@ def test_below_freezing(rig: Rig) -> None:
     rig.run(go)
 
 
+def test_a_manual_hold_from_below_freezing(rig: Rig) -> None:
+    rig.world = rig.vsim.World(temp=-10.0)
+    rig.world.plant.ambient = -10.0
+
+    def go(k: Any) -> None:
+        s = k.status()
+        assert s["temp_c"] == pytest.approx(-10, abs=2) and s["sensor"]["valid"]
+        assert s["state"] == "ramp" and s["sensor"]["bad_readings"] == 0
+
+    rig.firing(go, 100)
+
+
+def test_no_start_below_the_lower_limit(rig: Rig) -> None:
+    rig.world = rig.vsim.World(temp=-60.0)
+    rig.world.plant.ambient = -60.0
+
+    def go(k: Any) -> None:
+        k.wait(10)
+        s = k.status()
+        assert s["temp_c"] is None and not s["sensor"]["valid"] and s["actions"] == []
+        assert s["sensor"]["problem"] == "The thermocouple reading is out of range"
+        reply = k.web("kiln/manual", target_c=100)
+        assert reply["error"]["text"] == "No thermocouple reading"
+        k.wait(600)  # far more than the firmware's 255 bad readings in a row
+        assert k.state == "ready"
+
+    rig.run(go)
+    assert not rig.world.times("contactor closed")
+
+
+def test_falling_below_the_lower_limit_is_a_fault(rig: Rig) -> None:
+    """Too slowly for a jump, so the core sees nothing wrong with any one reading"""
+    rig.world = rig.vsim.World(temp=-12.0)
+    rig.world.plant.ambient = -12.0
+
+    def go(k: Any) -> None:
+        while rig.world.tc_last >= -50:
+            rig.world.tc_offset -= 1.0
+            k.wait(0.1)
+        now = rig.world.now
+        assert k.status()["state"] == "ramp" and rig.world.contactor
+        while k.status()["state"] == "ramp":
+            assert rig.world.now - now < 7
+            rig.world.tc_offset -= 1.0
+            k.wait(0.1)
+        assert k.status()["fault"]["code"] == "no_reading"
+        assert k.status()["sensor"]["problem"] == "The thermocouple reading is out of range"
+        assert k.kiln.sensor.good[1] >= -50
+        k.wait(1)
+        assert not rig.world.contactor and not rig.world.ssr and k.state == "ready"
+
+    rig.firing(go)
+
+
+def test_too_hot_is_not_a_missing_reading(rig: Rig) -> None:
+    """Above `max_temp` too, it has to reach the core, which doesn't wait 5 s"""
+    rig.heat(1200)
+
+    def go(k: Any) -> None:
+        now = rig.world.now
+        while k.status()["state"] != "fault":
+            assert rig.world.now - now < 6
+            rig.world.tc_offset += 4.0
+            k.wait(0.1)
+        assert k.status()["fault"]["code"] == "too_hot"
+        while rig.world.tc_last < 1310:
+            rig.world.tc_offset += 4.0
+            k.wait(0.1)
+        k.wait(2)
+        assert k.status()["temp_c"] > 1300 and k.status()["sensor"]["bad_readings"] == 0
+
+    rig.firing(go, 1210)
+
+
 def test_frozen_reading(rig: Rig) -> None:
     def go(k: Any) -> None:
         rig.world.tc = "frozen"

@@ -27,12 +27,13 @@ QUERY = (  # the firmware's own name for asking
     "query_thermocouple oid=%c clock=%u rest_ticks=%u"
     " min_value=%u max_value=%u max_invalid_count=%c"
 )
-ANY = 0xFFFFFFFF  # the firmware's range check can't tell cold from broken, so it isn't used
+ANY = 0xFFFFFFFF  # the firmware's range check would shut the Expander down, so it isn't used
+OUT_OF_RANGE = 0x40
 
 FAULTS = {
     0x01: "The thermocouple is disconnected",
     0x02: "The thermocouple voltage is out of range",
-    0x40: "The thermocouple reading is out of range",
+    OUT_OF_RANGE: "The thermocouple reading is out of range",
     0x80: "The thermocouple board is too hot or too cold",
 }
 ZERO = "The thermocouple reads exactly 0 °C"  # what a loose data wire gives
@@ -52,6 +53,7 @@ class KilnMAX31856(driver.MAX31856):  # type: ignore[misc]
         self.in_a_row = 0
         self.bad_readings = self.rewrites = 0
         self.mismatches = 0  # settings wrong at this many checks in a row
+        self.min_temp = -50.0  # the config's, once Klipper has read it
         super().__init__(config)
         self.settings = self.build_spi_init(config)[1:]
         self.printer.register_event_handler("klippy:ready", self._ready)
@@ -89,6 +91,9 @@ class KilnMAX31856(driver.MAX31856):  # type: ignore[misc]
     # ---- readings, on the serial thread
 
     def setup_minmax(self, min_temp: float, max_temp: float) -> None:
+        """Below the lower limit a reading is bad. One that is too high goes to the core, which acts
+        on it at once instead of after `missing_s`."""
+        self.min_temp = min_temp
         self.min_sample_value, self.max_sample_value = 0, ANY
 
     def calc_temp(self, adc: int) -> float:
@@ -110,6 +115,8 @@ class KilnMAX31856(driver.MAX31856):  # type: ignore[misc]
         clock = self.mcu.clock32_to_clock64(params["next_clock"]) - self._report_clock
         at = self.heard = self.mcu.clock_to_print_time(clock)
         fault, temp = params["fault"], self.calc_temp(params["value"])
+        if not fault and temp < self.min_temp:
+            fault = OUT_OF_RANGE
         if not fault and temp:
             self.in_a_row, self.fault = 0, None
             self._good(at, temp)

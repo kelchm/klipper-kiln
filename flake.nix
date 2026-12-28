@@ -32,6 +32,7 @@
       system = "aarch64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
       kiln = self.nixosConfigurations.kiln;
+      kilnModule = self.nixosConfigurations.kiln-module;
     in
     {
       nixosModules.kiln = ./nix/modules/roles/kiln.nix;
@@ -42,7 +43,15 @@
         modules = [
           sops-nix.nixosModules.sops
           ./nix/hosts/kiln.nix
+          { kiln.release = self.shortRev or self.dirtyShortRev or "dev"; }
         ];
+      };
+
+      # The same host with the Python module instead of the macros. To move the
+      # kiln over, set kiln.controller in nix/hosts/kiln.nix: deploy.sh only ever
+      # builds the host above.
+      nixosConfigurations.kiln-module = kiln.extendModules {
+        modules = [ { kiln.controller = nixpkgs.lib.mkForce "module"; } ];
       };
 
       packages.${system} = {
@@ -52,9 +61,18 @@
         };
         sdImage = kiln.config.system.build.sdImage;
         toplevel = kiln.config.system.build.toplevel;
+        sdImageModule = kilnModule.config.system.build.sdImage;
+        toplevelModule = kilnModule.config.system.build.toplevel;
       };
 
-      checks.${system} = import ./nix/tests { inherit pkgs kiln sops-nix; };
+      checks.${system} = import ./nix/tests {
+        inherit
+          pkgs
+          kiln
+          kilnModule
+          sops-nix
+          ;
+      };
 
       formatter = nixpkgs.lib.genAttrs [
         "aarch64-darwin"

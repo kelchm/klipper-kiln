@@ -2,7 +2,7 @@
 
 *Status: 2026-12-28. The system and SD card image build, and the checks below pass in a sandbox and a VM. **Nothing here has run on the Pi, the boards or the kiln, and the kiln has not joined NetBird.** The Raspberry Pi OS card stays as it is, and is the fallback. Design: [design.md](design.md#host). Tracking issue: [#10](https://github.com/kelchm/klipper-kiln/issues/10).*
 
-The host is called `kiln`, not `duncan0`, so that SSH doesn't report a changed host key each time the cards are swapped. For now it runs today's macros from `config/`.
+The host is called `kiln`, not `duncan0`, so that SSH doesn't report a changed host key each time the cards are swapped. For now it runs today's macros from `config/`. The Python module is packaged too, and [one option](#switching-to-the-python-module) moves the kiln over to it.
 
 ## What waits on the owner
 
@@ -11,6 +11,7 @@ The host is called `kiln`, not `duncan0`, so that SSH doesn't report a changed h
 3. [A second SD card](#3-build-and-flash-the-card)
 4. [First boot, hardware checks and a memory measurement](#4-first-boot)
 5. [One real deploy and one deliberate rollback](#deploying)
+6. [The switch to the Python module](#switching-to-the-python-module), for the bench test and the first two firings ([#6](https://github.com/kelchm/klipper-kiln/issues/6), [#7](https://github.com/kelchm/klipper-kiln/issues/7))
 
 ## What is where
 
@@ -21,7 +22,7 @@ The host is called `kiln`, not `duncan0`, so that SSH doesn't report a changed h
 | `nix/hardware/` | Zero 2 W: boot config, WiFi driver, the NixOS 26.11 bridge |
 | `nix/modules/roles/kiln.nix` | The kiln role. It assumes nothing about the host, so it can move to `rpi-nixos` later |
 | `nix/modules/` | Base system, secrets, WiFi, WiFi recovery, NetBird, power log |
-| `nix/packages/` | Klipper v0.13.0, its Linux MCU, the packaged macro config, `kiln-heat-check` |
+| `nix/packages/` | Klipper v0.13.0, its Linux MCU, the packaged macro config, the Python module and its config, `kiln-heat-check` |
 | `nix/tests/` | The checks |
 | `nix/deploy.sh` | Remote deploys |
 
@@ -36,7 +37,7 @@ Files copied from `rpi-nixos` name the commit they came from.
 - **Logs:** Klippy's log is on the card, in `/var/lib/kiln/logs`, for five days. The system journal is in RAM and is lost at power-off.
 - **Metrics and log shipping are not set up.** They wait for the memory measurement.
 
-`kiln-heat-check` decides whether heat is on. It exits 0 for off, 10 for on and 20 for "cannot tell", and everything that could disturb a firing needs a 0: reboots by WiFi recovery, deploys, and weekly card maintenance. It reads whichever is present of today's macros and the planned module, or both:
+`kiln-heat-check` decides whether heat is on. It exits 0 for off, 10 for on and 20 for "cannot tell", and everything that could disturb a firing needs a 0: reboots by WiFi recovery, deploys, and weekly card maintenance. It reads whichever is present of today's macros and the Python module, or both:
 
 - **Macros:** the state, heater target, heater power and contactor. Today's macros keep the contactor closed while cooling, so that counts as on.
 - **Module:** `state`, `contactor`, `duty` and `tick_mono_s` from the `kiln` status object.
@@ -44,6 +45,41 @@ Files copied from `rpi-nixos` name the commit they came from.
 Any sign of heat means on. Off needs every one of those values, all saying off, and a module tick at most 10 seconds old. Anything missing, malformed or stale is "cannot tell". If Klipper is stopped, or reports an error or shutdown, heat is off.
 
 **WiFi recovery** checks the router once a minute. After 3 failures it restarts WiFi, after 6 it reloads the driver, and after 10 it reboots, then starts over. It reloads the driver instead of rebooting if heat is not certainly off, or if WiFi hasn't worked since the last boot, so a kiln with no known network in range doesn't keep rebooting.
+
+## Switching to the Python module
+
+`kiln.controller` chooses what runs the firings. It is `"macros"` until the owner changes it, and the macros stay in the repo until two good firings are done. **The module has not run on the Pi, the boards or the kiln.** Its tests use simulated boards.
+
+| | `"macros"` | `"module"` |
+|---|---|---|
+| Klipper config | `config/`, without `network.cfg` | `nix/packages/module-config.nix`: the same boards and pins, no macros |
+| Added to Klipper | Nothing | `kiln/`, as `klippy/extras/kiln`. Klipper's own files don't change |
+| Front panel | Klipper's display and menus | The module's own |
+| Web page | Mainsail at `/` | Mainsail at `/`, the kiln page at `/kiln/`, firing records at `/kiln/records/` |
+
+To switch, add this line to `nix/hosts/kiln.nix`, merge it, and [deploy](#deploying) with the kiln cold:
+
+```nix
+kiln.controller = "module";
+```
+
+`deploy.sh` always builds the `kiln` host, so that line is the whole switch. Removing it goes back. `kiln-module` is the same host with the option already set, for building and for a [separate card](#3-build-and-flash-the-card) with `packages.aarch64-linux.sdImageModule`.
+
+After the first deploy with the module:
+
+- [ ] `kiln-heat-check` says `off` and shows `module=idle`.
+- [ ] The panel shows the idle screen, and its temperature matches the web page.
+- [ ] `http://<kiln>/kiln/` opens over NetBird and lists four programs.
+- [ ] From a laptop on the kiln's WiFi **with NetBird off**, `curl -m 5 http://<WiFi address>/kiln/` times out.
+- [ ] The [bench test](first-power-runbook.md), before any firing.
+
+What it keeps in `/var/lib/kiln`, which no deploy or switch deletes:
+
+- **`programs/`:** the four starter programs are copied from `programs/` only when missing. Edited ones are never overwritten, so a later change to a starter program in Git does not reach the kiln. One deleted on the panel or web page, or through the module's API, leaves `<id>.json.deleted` behind and is not copied again. Mainsail shows this folder as `programs` among its config files. Deleting a starter program there leaves no such file, so it is back the next time Klipper starts.
+- **`records/`:** one set of files per firing. nginx serves them read-only, also when Klipper is down.
+- **`fault.json`:** a fault that hasn't been cleared yet.
+
+The panel, web page and records show the Git commit the system was built from.
 
 ## Build and check
 
@@ -59,13 +95,16 @@ Replace the last line with any of these:
 | Output | What it proves |
 |---|---|
 | `packages.aarch64-linux.{klipper,klipper-mcu,toplevel,sdImage}` | It builds |
+| `packages.aarch64-linux.{toplevelModule,sdImageModule}` | The same host with the Python module builds |
 | `checks.aarch64-linux.macro-config` | The packaged macros load in this Klipper, against the command sets of both boards and the Linux MCU |
+| `checks.aarch64-linux.module-config` | The Python module and its config load in the same way, and the boards, pins, heater settings and temperature limits are those of the macros and of the simulator |
 | `checks.aarch64-linux.heat-check` | Every heat state, including no answer and nonsense, gets the safe verdict |
 | `checks.aarch64-linux.wifi-recovery` | It never reboots with heat on or unknown |
 | `checks.aarch64-linux.deploy` | Against a fake kiln, `deploy.sh` never deploys with heat on, keeps the rollback timer when the new system is unhealthy, and makes only a tested system the boot default |
 | `checks.aarch64-linux.deploy-vm` | The same script works over real SSH, sudo and systemd between two VMs, and refuses a system whose activation fails |
-| `checks.aarch64-linux.firewall` | The host's own firewall rules open port 80 on `wt0` alone, and it won't build with port 80 open elsewhere |
+| `checks.aarch64-linux.{firewall,firewall-module}` | The host's own firewall rules open port 80 on `wt0` alone, and it won't build with port 80 open elsewhere |
 | `checks.aarch64-linux.vm` | The services start offline, secrets decrypt, and the web page is unreachable from WiFi |
+| `checks.aarch64-linux.vm-module` | Switching from the macros to the module works. With the thermocouple and Expander simulated and no panel, Klipper is ready, heat goes on and off, the owner's programs survive, and the web page and records are served on NetBird only |
 | `checks.aarch64-linux.host-with-secrets` | The host builds with a secrets file present |
 
 Without `spark-nix`, drop `--eval-store` and `--store` to use the Mac's own Linux builder.
@@ -207,6 +246,5 @@ If it no longer boots, an older generation can be chosen in the boot menu on a s
 
 ## Later
 
-- **The Python kiln module:** set `kiln.klippyExtras` to add it to Klipper and `kiln.klipperConfig` to its config. Nothing else in the role changes. `kiln-heat-check` expects its status object to be called `kiln`, with the states in [design.md](design.md#how-a-firing-behaves).
 - **Metrics and logs:** port the `rpi-nixos` profiles once memory allows. The kiln doesn't use NetBird's DNS, so it will need another way to resolve the ingest's name.
 - **The NixOS 26.11 bridge** in `nix/hardware/platform.nix` can go once `nixos-raspberrypi` tags a release built on 26.11.
