@@ -6,9 +6,9 @@
 
 Cold, the kiln ramps very fast (~1240 °C/hr at 325 °C); the rate falls steeply to ~280 °C/hr at the 872 °C peak. The taper is **rising heat loss**, not a weakening element (element power is ~constant, ~3.55 kW hot).
 
-**Cone 6 is right at the edge of this kiln's capability — neither clearly reachable nor clearly out of reach.** The modelled steady-state ceiling sits at ~1186–1260 °C; cone 6 (1220 °C) lands inside that band. Whether it gets there is decided by two things we have *not* measured: the **insulating-brick conductivity** (k ≤ ~0.25 W/m·K → reaches cone 6 as a slow crawl; worse → stalls ~1100–1170 °C) and the **element's actual hot power**. The cone-4 rating is self-consistent with this: it implies k ≈ 0.25 and a ceiling right around cone 6.
+**We don’t know whether the kiln can reach cone 6.** At an assumed 3.55 kW hot, the model puts the steady ceiling at 1181 °C for brick conductivity k = 0.25 W/(m·K). That’s near the cone 4 reference (1186 °C), 39 °C below the cone 6 reference (1220 °C). Reaching 1220 °C would require k below about 0.242 W/(m·K). Neither k nor hot power has been measured.
 
-Two caveats sharpen it: a **loaded** kiln is slower and runs hotter (worse on both counts), and the **SSR heatsink** independently reaches its 80 °C watchdog around cone-6 temperature unless fan-cooled. **The cheap, decisive test is a constant-temperature hold (below), not another ramp.** Note the fast climb at 872 °C does *not* indicate top-end headroom — see Physics.
+Check the reported cone 4 rating against the nameplate. A loaded firing may take longer and heat the SSR heatsink more. The next step after bench testing is the [attended empty run (#7)](https://github.com/kelchm/klipper-kiln/issues/7).
 
 ## Chamber & power
 
@@ -35,29 +35,36 @@ Interpolate between anchors (monotone); no high-res data 650–740 °C (logging 
 
 ### INFERRED — above 872 °C
 
-No measured data. The rate continues into a tens-of-°C/hr crawl as it nears the ceiling. The ceiling itself depends on brick conductivity (2.5″ wall, `ceiling = T_amb + P·t/(k·A)`):
+At steady state, heat loss equals element power. A simple wall-conduction model gives
 
-| brick k (W/m·K) | steady ceiling | |
+`ceiling = T_amb + P·t/(k·A)`
+
+Use ambient temperature `T_amb = 25 °C`, hot power `P = 3.55 kW = 3550 W`, wall thickness `t = 2.5″ = 0.0635 m` and area `A = 0.78 m²`. For example, `25 + 3550 × 0.0635 / (0.25 × 0.78) ≈ 1181 °C`.
+
+| Brick k (W/(m·K)) | Steady ceiling (nearest °C) |
+|---|---:|
+| 0.22 | 1339 °C |
+| 0.23 | 1282 °C |
+| 0.24 | 1229 °C |
+| 0.25 | 1181 °C |
+| 0.26 | 1137 °C |
+| 0.30 | 988 °C |
+
+Solving for conductivity gives `k = P·t / ((T − T_amb)·A)`. The ceiling equals **1220 °C at k ≈ 0.24185** (cone 6 reference) and **1186 °C at k ≈ 0.24893** (cone 4 reference), in W/(m·K). To keep climbing at either temperature, k must be lower than the corresponding threshold. At equality there’s no power left for a ramp.
+
+These examples show sensitivity to k. They give no probability range for this kiln. Treating the reported cone 4 rating as a steady ceiling would suggest k ≈ 0.25. Actual cone bending depends on time and temperature, so only witness cones can confirm the heat work delivered.
+
+### Where schedules may outrun the element
+
+The empty kiln was still gaining ~280 °C/hr at 872 °C. All the following targets are above the measured range, so the point where a ramp starts to lag is unknown.
+
+| Schedule | Requested rate | What to check |
 |---|---|---|
-| 0.22 | ~1370 °C | clears cone 6 |
-| 0.24 | ~1260 °C | clears cone 6 |
-| **0.25** | **~1215 °C** | **right at cone 6** |
-| 0.26 | ~1170 °C | cone 4, stalls short |
-| 0.30 | ~1020 °C | well short |
+| Bisque to 998 °C | 33–83 °C/hr | Even this target exceeds the 988 °C example at k = 0.30. |
+| Glaze climb to 1121 or 1149 °C | 194 °C/hr | At k = 0.26 the ceiling falls between the two targets. |
+| Final glaze ramp from 1149 to 1204 °C | 60 °C/hr | At k = 0.25 the ceiling falls 23 °C short of the target. |
 
-Cone 6 needs **k ≤ 0.249**; cone 4 needs k ≤ 0.256 — a hair apart. K-23 firebrick runs ~0.24–0.27 at the relevant mean wall temperature → **right on the line.**
-
-### Where real schedules outrun the element (chamber lags setpoint → lag-warning fires)
-
-Repo schedule rates vs. the deliverable curve (lag onset is uncertain in the same band as the ceiling above):
-
-| Schedule rate | Segment → target | Lag onset | Status |
-|---|---|---|---|
-| 33–83 °C/hr | bisque ramps → ≤ 998 °C | ~993 °C or never | bisque (cone 06, 998 °C) reaches temp |
-| **194 °C/hr** | glaze main climb → 1121/1149 °C | **~910–985 °C** | **confirmed lag zone:** top ~140–235 °C runs slower than commanded |
-| 60 °C/hr | glaze cone-6 final 1149 → 1204 °C | **~990–1180 °C** | **power-marginal:** crawls/lags the final stretch, or stalls short if brick/element are on the bad side |
-
-The runner is open-loop on rate (it ramps the setpoint regardless of chamber keep-up), so above the crossover the chamber-vs-setpoint error grows and the lag indicator trips — the correct instrument for these zones. See `[[project_runner_soak_keys_setpoint]]`. **The upper third of the glaze schedules over-asks for this element.**
+The legacy macros advance the setpoint on an open-loop schedule. When the kiln falls behind, the gap grows and can trigger a lag warning. The [new controller](design.md) holds the setpoint back once it leads by 15 °C. The ramp takes longer, and if the kiln levels off the controller records the shortfall.
 
 ## Physics (why the taper, why the fast climb is misleading, why no clean answer)
 
@@ -65,13 +72,13 @@ Energy balance during a ramp: `rate = (P_element − P_loss(T)) / C_eff`.
 
 - **Element ≈ constant power** (~3.55 kW hot; TCR only 4–7 %). The taper is **rising loss**, not falling power.
 - **`C_eff ≈ 7.8 kJ/°C`** is the *fast* effective ramp mass (~7–10 kg of inner-face brick + furniture), not the kiln's total heat capacity.
-- **The fast climb does not mean top-end headroom.** At 872 °C, of the 3.55 kW going in, only **~0.6 kW raises the chamber** (the 280 °C/hr), ~0.6 kW is real loss, and **~2.3 kW is banked in the cold outer brick.** That stored heat is *borrowed* — it makes a cold-walled kiln climb fast, and it converts to loss as the walls charge near the top. So 280 °C/hr at 872 °C is consistent with a true ceiling anywhere from ~1050 °C to ~1370 °C — it tells us the ceiling is well above 872 °C, not whether it clears cone 6.
-- **The earlier "~1024 °C hard ceiling" was a single-node fitting artifact** — a one-capacitance model fitting a fast ramp mislabels wall *storage* as ambient *loss*, inflating the apparent loss coefficient (~3.7 W/°C apparent vs. ~2.6–3.1 W/°C true) and dragging the rate-vs-T line to a false zero. There is no hard wall there; the rate flattens into a crawl and keeps climbing.
-- **Why no clean answer from this run:** a single full-power ramp cannot separate `C_eff` from steady loss (the wall is still charging), and the conduction/radiation loss split is ill-conditioned over 325–872 °C. The ceiling genuinely straddles cone 6.
+- **The fast climb does not establish the ceiling.** At 872 °C, the assumed ramp mass accounts for about 0.61 kW (`7.8 × 280 / 3600`). The remaining ~2.94 kW heats the outer brick and escapes to the surroundings. This run cannot tell us how much went to each.
+- **The earlier ~1024 °C estimate** came from a single-node fit that counted wall storage as heat loss. That can underestimate the ceiling. The measured ramp alone cannot establish whether the kiln clears either cone reference.
 
 ## SSR heatsink thermal envelope
 
-- Pre-fan, the heatsink tracked **chamber temperature** at ~3.8–4.3 °C per 100 °C (enclosure soak-up, partly a *time* effect → a slower fire may run it hotter at a given chamber temp). Linear extrapolation puts the **80 °C watchdog right around cone 6**, no usable margin (convex steepening near the top + uncalibrated NTC ±several °C → could trip at or just below cone 6; a transient could trip it sooner).
+- Before the fan, the heatsink rose ~3.8–4.3 °C per 100 °C of chamber rise. A linear extrapolation suggests it could reach the new controller’s 80 °C warning near cone 6. Firing time and sensor accuracy add uncertainty. The stop threshold is 90 °C.
+
 - **Fan:** dropped the heatsink ~16 °C at full bore (64 → 48 °C) and reversed the rising trend. Needed to keep the SSR in-envelope at high temperature.
 - Host/MCU temps comfortable (Pi CPU 47–54 °C, Expander MCU 46–52 °C) but warming with the fire.
 
@@ -79,16 +86,13 @@ Energy balance during a ramp: `rate = (P_element − P_loss(T)) / C_eff`.
 
 Watermark bang-bang (`max_delta 0.5 °C`) held the chamber within −1.7 / +1.1 °C of a 300 °C/hr setpoint at only ~35 % SSR duty (140–290 °C) — large low-temp headroom; watermark is fully adequate for rate-limited ramps where the requested rate is below the deliverable curve. PID's only potential value is high-temp holds, untested.
 
-## Not established (MEASURED vs INFERRED vs UNKNOWN)
+## Not established
 
-- **True maximum temperature — UNKNOWN, straddles cone 6.** Modelled band ~1186–1260 °C, decided by brick conductivity (≈ k 0.25) and element power.
-- **Brick conductivity k — UNKNOWN.** The single most leveraged parameter; k ≤ 0.249 → cone 6, k ≥ 0.26 → stalls short.
-- **Element hot power — UNKNOWN and decisive.** ~3.4–3.5 kW hot is consistent with in-spec *or* a mildly aged/oxidized element; if it has crept down, the cone-6 crawl becomes a stall.
-- **Loss-curve shape > 872 °C — UNKNOWN.** Loaded behaviour, passive cool rate, heat-work/cone calibration, chamber uniformity (single TC), heatsink-NTC absolute accuracy — all uncharacterized.
+- **Maximum temperature.** Neither brick conductivity nor hot element power is known. Lower power lowers every ceiling in the table and requires lower k for the same target.
+- **Behaviour above 872 °C.** The loss curve, loaded ramp rates, natural cooling, heat work, chamber uniformity and heatsink sensor accuracy still need measurements.
 
-## Recommended next measurements (cheap → decisive, in order)
+## Next measurements
 
-1. **Constant-temperature holds at ~1000 °C and ~1100 °C** — log the average SSR duty; `duty × 3.55 kW` = the *true* steady-state loss at that temperature (no storage to confuse it). Two of these fix the loss curve and hence the ceiling directly. **An hour of holding answers what no ramp can.**
-2. **Hot element resistance / power** — measure current at temperature; settles whether the element is in-spec.
-3. **A loaded, fan-cooled, NTC-calibrated fire toward cone 6** with witness cones top + bottom — feasibility under load, heat-work offset, passive cool curve.
-4. **Revisit the glaze schedules' top third** — the 194 °C/hr main climb and 60 °C/hr cone-6 approach exceed deliverable capacity above ~900–990 °C; accept the lag/longer time or lower the rates to match.
+1. Follow [the attended full-power test and first firings (#7)](https://github.com/kelchm/klipper-kiln/issues/7). Check the nameplate, fit the fan permanently, measure hot current and record the empty kiln’s climb and closed cooling curve.
+2. If more loss data are needed, use holds near 1000 °C and 1100 °C where reachable. Once the walls and chamber have stabilized, average SSR duty times actual hot power estimates heat loss at that temperature.
+3. Compare the attended bisque and glaze records with witness cones at the top and bottom. Use measured rates and heat work to decide whether to revise the upper glaze ramps.
