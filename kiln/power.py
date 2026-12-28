@@ -38,10 +38,16 @@ class Power:
         self.target, self.wanted = 0.0, False
         self.sent_for = self.sent_at = 0.0  # print time of the last command, and when it was sent
         self.timer = self.reactor.register_timer(self._due)
+        printer.register_event_handler("klippy:ready", self._ready)
 
     @property
     def duty(self) -> float:
         return float(self.heater.last_pwm_value) if self.closed else 0.0
+
+    def _ready(self) -> None:
+        """Klipper opened the contactor as it connected, maybe just now. After a crash the SSR can
+        still be on for a moment, from a command that the last klippy sent."""
+        self.close_from = self.reactor.monotonic() + LEAD_S + MIN_OPEN_S
 
     def apply(self, target_c: float, contactor: bool, at_once: bool = False) -> None:
         """What the core wants now. `at_once`: open without waiting for the SSR."""
