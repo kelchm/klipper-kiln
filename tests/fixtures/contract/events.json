@@ -1,0 +1,279 @@
+{
+  "about": "Three firings in one Klipper session: finished short of its target, aborted, faulted. Times and temperatures are made up.",
+  "events": [
+    {
+      "event": "started",
+      "change": 52001,
+      "elapsed_s": 0,
+      "temp_c": 21.4,
+      "setpoint_c": 21.4,
+      "segment": 1,
+      "program": "glaze_6_slow_cool",
+      "name": "SlowCool",
+      "rev": 3
+    },
+    {
+      "event": "segment_started",
+      "change": 52002,
+      "elapsed_s": 0,
+      "temp_c": 21.4,
+      "setpoint_c": 21.4,
+      "segment": 1
+    },
+    {
+      "event": "hold_started",
+      "change": 52003,
+      "elapsed_s": 5994,
+      "temp_c": 120.7,
+      "setpoint_c": 121.11,
+      "segment": 1
+    },
+    {
+      "event": "segment_started",
+      "change": 52004,
+      "elapsed_s": 9600,
+      "temp_c": 121.3,
+      "setpoint_c": 121.11,
+      "segment": 2
+    },
+    {
+      "event": "hold_started",
+      "change": 52005,
+      "elapsed_s": 28646,
+      "temp_c": 1146.2,
+      "setpoint_c": 1148.89,
+      "segment": 2
+    },
+    {
+      "event": "adjusted",
+      "change": 52006,
+      "elapsed_s": 29010,
+      "temp_c": 1149.1,
+      "setpoint_c": 1148.89,
+      "segment": 2,
+      "what": "hold_s",
+      "old": 900,
+      "new": 1500,
+      "plan": [
+        {"rate_c_per_h": 60.0, "target_c": 121.11, "hold_s": 3600, "label": "Preheat"},
+        {"rate_c_per_h": 194.44, "target_c": 1148.89, "hold_s": 1500, "label": "Climb and soak"},
+        {
+          "rate_c_per_h": 60.0,
+          "target_c": 1204.44,
+          "hold_s": 600,
+          "label": "Slow approach to cone 6"
+        },
+        {"rate_c_per_h": 500.0, "target_c": 1148.89, "hold_s": 1800, "label": "Drop and hold"},
+        {"rate_c_per_h": 83.33, "target_c": 760.0, "hold_s": 0, "label": "Controlled slow cool"}
+      ]
+    },
+    {
+      "event": "paused",
+      "change": 52007,
+      "elapsed_s": 29100,
+      "temp_c": 1149.0,
+      "setpoint_c": 1148.89,
+      "segment": 2
+    },
+    {
+      "event": "resumed",
+      "change": 52008,
+      "elapsed_s": 36300,
+      "temp_c": 1148.7,
+      "setpoint_c": 1148.89,
+      "segment": 2,
+      "auto": true
+    },
+    {
+      "event": "segment_started",
+      "change": 52009,
+      "elapsed_s": 37350,
+      "temp_c": 1149.3,
+      "setpoint_c": 1148.89,
+      "segment": 3
+    },
+    {
+      "event": "warning",
+      "change": 52010,
+      "elapsed_s": 39600,
+      "temp_c": 1181.9,
+      "setpoint_c": 1186.4,
+      "segment": 3,
+      "code": "heatsink",
+      "heatsink_c": 80.4
+    },
+    {
+      "event": "levelled_off",
+      "change": 52011,
+      "elapsed_s": 42180,
+      "temp_c": 1190.2,
+      "setpoint_c": 1204.44,
+      "segment": 3,
+      "target_c": 1204.44,
+      "reached_c": 1190.2,
+      "again": false
+    },
+    {
+      "event": "hold_started",
+      "change": 52012,
+      "elapsed_s": 42180,
+      "temp_c": 1190.2,
+      "setpoint_c": 1190.2,
+      "segment": 3
+    },
+    {
+      "event": "levelled_off",
+      "change": 52013,
+      "elapsed_s": 43500,
+      "temp_c": 1184.1,
+      "setpoint_c": 1190.2,
+      "segment": 3,
+      "target_c": 1204.44,
+      "reached_c": 1184.1,
+      "again": true
+    },
+    {
+      "event": "segment_started",
+      "change": 52014,
+      "elapsed_s": 44100,
+      "temp_c": 1184.0,
+      "setpoint_c": 1184.1,
+      "segment": 4
+    },
+    {
+      "event": "hold_started",
+      "change": 52015,
+      "elapsed_s": 44400,
+      "temp_c": 1152.6,
+      "setpoint_c": 1148.89,
+      "segment": 4
+    },
+    {
+      "event": "segment_started",
+      "change": 52016,
+      "elapsed_s": 46200,
+      "temp_c": 1149.4,
+      "setpoint_c": 1148.89,
+      "segment": 5
+    },
+    {
+      "event": "skipped",
+      "change": 52017,
+      "elapsed_s": 54600,
+      "temp_c": 954.9,
+      "setpoint_c": 954.45,
+      "segment": 5
+    },
+    {
+      "event": "heating_done",
+      "change": 52018,
+      "elapsed_s": 54600,
+      "temp_c": 954.9,
+      "setpoint_c": 954.45,
+      "segment": 5
+    },
+    {
+      "event": "cool_enough",
+      "change": 52019,
+      "elapsed_s": 54600,
+      "temp_c": 100.0,
+      "setpoint_c": null,
+      "segment": 5
+    },
+    {
+      "event": "acknowledged",
+      "change": 52020,
+      "elapsed_s": 54600,
+      "temp_c": 97.2,
+      "setpoint_c": null,
+      "segment": 5
+    },
+    {
+      "event": "started",
+      "change": 52021,
+      "elapsed_s": 0,
+      "temp_c": 96.1,
+      "setpoint_c": 96.1,
+      "segment": 1,
+      "program": null,
+      "name": "Manual",
+      "rev": null
+    },
+    {
+      "event": "segment_started",
+      "change": 52022,
+      "elapsed_s": 0,
+      "temp_c": 96.1,
+      "setpoint_c": 96.1,
+      "segment": 1
+    },
+    {
+      "event": "hold_started",
+      "change": 52023,
+      "elapsed_s": 0,
+      "temp_c": 96.1,
+      "setpoint_c": 93.33,
+      "segment": 1
+    },
+    {
+      "event": "adjusted",
+      "change": 52024,
+      "elapsed_s": 120,
+      "temp_c": 94.0,
+      "setpoint_c": 93.33,
+      "segment": 1,
+      "what": "target_c",
+      "old": 93.33,
+      "new": 98.89,
+      "plan": [
+        {"rate_c_per_h": null, "target_c": 98.89, "hold_s": 14400, "label": ""}
+      ]
+    },
+    {
+      "event": "aborted",
+      "change": 52025,
+      "elapsed_s": 900,
+      "temp_c": 98.7,
+      "setpoint_c": 98.89,
+      "segment": 1,
+      "reason": "web"
+    },
+    {
+      "event": "started",
+      "change": 52026,
+      "elapsed_s": 0,
+      "temp_c": 90.3,
+      "setpoint_c": 90.3,
+      "segment": 1,
+      "program": "glaze_6_slow_cool",
+      "name": "SlowCool",
+      "rev": 3
+    },
+    {
+      "event": "segment_started",
+      "change": 52027,
+      "elapsed_s": 0,
+      "temp_c": 90.3,
+      "setpoint_c": 90.3,
+      "segment": 1
+    },
+    {
+      "event": "faulted",
+      "change": 52028,
+      "elapsed_s": 65,
+      "temp_c": 91.3,
+      "setpoint_c": 91.38,
+      "segment": 1,
+      "code": "no_reading",
+      "text": "No thermocouple reading"
+    },
+    {
+      "event": "fault_cleared",
+      "change": 52029,
+      "elapsed_s": 65,
+      "temp_c": 88.0,
+      "setpoint_c": null,
+      "segment": 1
+    }
+  ]
+}

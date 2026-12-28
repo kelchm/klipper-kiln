@@ -1,0 +1,11 @@
+{
+  "rev": 2,
+  "title": "Thermocouple came loose",
+  "load": "Empty",
+  "notes": "Refitted the thermocouple block.",
+  "started": null,
+  "cones": [
+    {"shelf": "Middle", "cone": "022", "bend": "standing"}
+  ],
+  "exclude": true
+}

@@ -1,0 +1,18 @@
+{
+  "about": "Each hold is allowed, the total is not",
+  "problems": ["Longer than 72 hours"],
+  "program": {
+    "format": 1,
+    "id": "glaze_6_slow_cool",
+    "rev": 3,
+    "name": "SlowCool",
+    "cone": "6",
+    "notes": "Cone 6 with a drop, a hold and a controlled slow cool.\nAn example for tests, not a firing recommendation.",
+    "cool_to_c": null,
+    "segments": [
+      {"rate_c_per_h": null, "target_c": 100.0, "hold_s": 86400, "label": ""},
+      {"rate_c_per_h": null, "target_c": 100.0, "hold_s": 86400, "label": ""},
+      {"rate_c_per_h": null, "target_c": 100.0, "hold_s": 86400, "label": ""}
+    ]
+  }
+}

@@ -1,0 +1,128 @@
+{
+  "about": "Climbing in segment 2, on schedule",
+  "expect": {"stale": false, "reading_live": true},
+  "result": {
+    "eventtime": 734210.3,
+    "status": {
+      "kiln": {
+        "state": "ramp",
+        "waiting": false,
+        "paused": false,
+        "change": 52004,
+        "actions": ["abort", "skip", "adjust_hold", "adjust_target", "pause"],
+        "target_range_c": [1098.89, 1198.89],
+        "pause_left_s": 0,
+        "levelled_off_c": null,
+        "outcome": null,
+        "program": "glaze_6_slow_cool",
+        "name": "SlowCool",
+        "cone": "6",
+        "rev": 3,
+        "start_segment": 1,
+        "start_c": 21.4,
+        "segment": 2,
+        "plan": [
+          {"rate_c_per_h": 60.0, "target_c": 121.11, "hold_s": 3600, "label": "Preheat"},
+          {
+            "rate_c_per_h": 194.44,
+            "target_c": 1148.89,
+            "hold_s": 900,
+            "label": "Climb and soak"
+          },
+          {
+            "rate_c_per_h": 60.0,
+            "target_c": 1204.44,
+            "hold_s": 600,
+            "label": "Slow approach to cone 6"
+          },
+          {"rate_c_per_h": 500.0, "target_c": 1148.89, "hold_s": 1800, "label": "Drop and hold"},
+          {
+            "rate_c_per_h": 83.33,
+            "target_c": 760.0,
+            "hold_s": 0,
+            "label": "Controlled slow cool"
+          }
+        ],
+        "short": [],
+        "changed": false,
+        "cooling_ramp": false,
+        "segment_start_c": 121.11,
+        "setpoint_c": 682.83,
+        "temp_c": 680.61,
+        "peak_c": 680.6,
+        "elapsed_s": 20000,
+        "hold_left_s": 900,
+        "limit_s": 89468,
+        "cool_to_c": 100.0,
+        "fault": null,
+        "contactor": true,
+        "duty": 0.62,
+        "heatsink_c": 48.3,
+        "heatsink_warn": false,
+        "tick_mono_s": 734210.25,
+        "boot_id": "3f9c1a7be2d04c58",
+        "sensor": {"valid": true, "age_s": 0.2, "bad_readings": 0, "rewrites": 0, "problem": null},
+        "release": "0f8d726",
+        "ended_by": null,
+        "limits": {
+          "min_target_c": 20.0,
+          "max_target_c": 1230.0,
+          "nudge_c": 50.0,
+          "min_rate_c_per_h": 1.0,
+          "max_rate_c_per_h": 3000.0,
+          "max_segments": 20,
+          "max_hold_s": 86400,
+          "max_program_s": 259200,
+          "manual_hold_s": 14400,
+          "pause_max_s": 7200,
+          "holdback_c": 15.0,
+          "arrive_c": 5.0,
+          "heatsink_warn_c": 80.0,
+          "heatsink_max_c": 90.0
+        },
+        "record": {"id": 42, "error": null, "unsaved": 0, "clock": "ntp"},
+        "interrupted": null,
+        "events": [
+          {
+            "event": "started",
+            "change": 52001,
+            "elapsed_s": 0,
+            "temp_c": 21.4,
+            "setpoint_c": 21.4,
+            "segment": 1,
+            "program": "glaze_6_slow_cool",
+            "name": "SlowCool",
+            "rev": 3
+          },
+          {
+            "event": "segment_started",
+            "change": 52002,
+            "elapsed_s": 0,
+            "temp_c": 21.4,
+            "setpoint_c": 21.4,
+            "segment": 1
+          },
+          {
+            "event": "hold_started",
+            "change": 52003,
+            "elapsed_s": 5994,
+            "temp_c": 120.7,
+            "setpoint_c": 121.11,
+            "segment": 1
+          },
+          {
+            "event": "segment_started",
+            "change": 52004,
+            "elapsed_s": 9600,
+            "temp_c": 121.3,
+            "setpoint_c": 121.11,
+            "segment": 2
+          }
+        ],
+        "host": null,
+        "cones": null,
+        "forecast": null
+      }
+    }
+  }
+}

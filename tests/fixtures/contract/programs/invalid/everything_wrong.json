@@ -1,0 +1,31 @@
+{
+  "about": "Every problem is reported at once, in this order",
+  "problems": [
+    "Unknown field 'colour'",
+    "format must be 1",
+    "id must be 1-32 characters: a-z, 0-9 and _",
+    "rev must be a whole number",
+    "name must be 1-24 characters",
+    "Unknown cone",
+    "notes must be text, up to 4000 characters",
+    "cool_to_c must be 20 to 300",
+    "Segment 2: rate must be 1 to 3000 C/h, or null for full speed",
+    "Segment 2: target must be 20 to 1230 C",
+    "Segment 2: hold must be 0 to 24 h",
+    "Segment 2: label must be text, up to 60 characters"
+  ],
+  "program": {
+    "format": 2,
+    "id": "Glaze 6",
+    "rev": 1.5,
+    "name": "",
+    "cone": "11",
+    "notes": null,
+    "cool_to_c": 10,
+    "segments": [
+      {"rate_c_per_h": 60.0, "target_c": 121.11, "hold_s": 3600, "label": "Preheat"},
+      {"rate_c_per_h": 0, "target_c": 1300.0, "hold_s": -1, "label": 7}
+    ],
+    "colour": "red"
+  }
+}

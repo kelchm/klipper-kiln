@@ -1,0 +1,16 @@
+{
+  "about": "null means full speed; a missing rate is a mistake",
+  "problems": ["Segment 1: rate must be 1 to 3000 C/h, or null for full speed"],
+  "program": {
+    "format": 1,
+    "id": "glaze_6_slow_cool",
+    "rev": 3,
+    "name": "SlowCool",
+    "cone": "6",
+    "notes": "Cone 6 with a drop, a hold and a controlled slow cool.\nAn example for tests, not a firing recommendation.",
+    "cool_to_c": null,
+    "segments": [
+      {"target_c": 121.11, "hold_s": 3600}
+    ]
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "about": "A misspelled field must not quietly become 'no hold'",
+  "problems": ["Segment 2: unknown field 'hold'"],
+  "program": {
+    "format": 1,
+    "id": "glaze_6_slow_cool",
+    "rev": 3,
+    "name": "SlowCool",
+    "cone": "6",
+    "notes": "Cone 6 with a drop, a hold and a controlled slow cool.\nAn example for tests, not a firing recommendation.",
+    "cool_to_c": null,
+    "segments": [
+      {"rate_c_per_h": 60.0, "target_c": 121.11, "hold_s": 3600, "label": "Preheat"},
+      {"rate_c_per_h": 194.44, "target_c": 1148.89, "hold": 900, "label": ""}
+    ]
+  }
+}

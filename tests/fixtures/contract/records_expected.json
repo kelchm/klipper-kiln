@@ -1,0 +1,61 @@
+{
+  "0001": {
+    "about": "Lost thermocouple, then a Klipper restart while cooling. 30 s between samples is not a gap",
+    "samples": 44,
+    "last_t": 500,
+    "gaps": [[200, 250]],
+    "shifts": [0, 0],
+    "started": 1798800000,
+    "clock": "ntp",
+    "outcome": "fault",
+    "skipped_lines": 0,
+    "plan_as_fired": [
+      {"rate_c_per_h": 3000.0, "target_c": 93.33, "hold_s": 120, "label": "Warm"},
+      {"rate_c_per_h": null, "target_c": 148.89, "hold_s": 120, "label": "Dry"}
+    ]
+  },
+  "0002": {
+    "about": "A power cut. The clock was right before and after, so 97 s are added after it",
+    "samples": 51,
+    "last_t": 597,
+    "gaps": [[200, 307]],
+    "shifts": [0, 97],
+    "started": 1798886400,
+    "clock": "ntp",
+    "outcome": "interrupted",
+    "skipped_lines": 0,
+    "plan_as_fired": [
+      {"rate_c_per_h": 3000.0, "target_c": 93.33, "hold_s": 120, "label": "Warm"},
+      {"rate_c_per_h": null, "target_c": 148.89, "hold_s": 120, "label": "Dry"}
+    ]
+  },
+  "0003": {
+    "about": "A power cut, and cold when Klipper came back: closed from the file, with nothing in it that ended the heating",
+    "samples": 10,
+    "last_t": 90,
+    "gaps": [],
+    "shifts": [0],
+    "started": 1798973100,
+    "clock": "ntp",
+    "outcome": "interrupted",
+    "skipped_lines": 0,
+    "plan_as_fired": [
+      {"rate_c_per_h": 3000.0, "target_c": 93.33, "hold_s": 120, "label": "Warm"},
+      {"rate_c_per_h": null, "target_c": 148.89, "hold_s": 120, "label": "Dry"}
+    ]
+  },
+  "0004": {
+    "about": "Still being written: no end, half a last line, and a date that is not certain",
+    "samples": 4,
+    "last_t": 30,
+    "gaps": [],
+    "shifts": [0],
+    "started": 1798973200,
+    "clock": "unset",
+    "outcome": null,
+    "skipped_lines": 1,
+    "plan_as_fired": [
+      {"rate_c_per_h": null, "target_c": 93.33, "hold_s": 14400, "label": ""}
+    ]
+  }
+}
