@@ -82,6 +82,10 @@ tools/                           # Dev tooling.
     JetBrainsMono-Bold.ttf       # SIL OFL; source for the big-digit glyphs.
 ```
 
+## Try it on a computer
+
+`mise run sim` runs the new controller with a simulated kiln: real Klipper, the front panel and the web page. It replaces the macros described here once it has been tested on the kiln. See [docs/klipper-layer.md](docs/klipper-layer.md).
+
 ## Bring-up on a fresh Pi
 
 1. Flash Raspberry Pi OS Lite 64-bit (Trixie) via Imager. Hostname `duncan0`, user `kelchm`, SSH key from 1Password agent.

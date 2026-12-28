@@ -1,0 +1,4 @@
+SPDX-License-Identifier: GPL-3.0-or-later
+
+host.dict is the message dictionary that Klipper's own build generates, here from v0.13.0 as sim/sil/build.sh compiles it.
+Klipper is Copyright (C) 2016-2025 Kevin O'Connor <kevin@koconnor.net> and others, under the GNU GPLv3 license.

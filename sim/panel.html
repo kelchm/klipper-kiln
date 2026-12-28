@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kiln simulator</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --back: #17181a; --plate: #232528; --edge: #34373b; --text: #e8e6e1; --quiet: #9b9c9e;
+    --hot: #ff8a4c; --stop: #d33a2c; --ok: #6fc28b;
+    font: 14px/1.4 system-ui, sans-serif;
+  }
+  * { box-sizing: border-box }
+  body { margin: 0; background: var(--back); color: var(--text); display: flex; min-height: 100vh }
+  aside { flex: 0 0 384px; padding: 16px; display: flex; flex-direction: column; gap: 12px }
+  iframe { flex: 1; min-width: 0; border: 0; border-left: 1px solid var(--edge); background: #fff }
+  section { background: var(--plate); border: 1px solid var(--edge); border-radius: 10px; padding: 14px }
+  h2 { margin: 0 0 10px; font-size: 12px; font-weight: 600; color: var(--quiet) }
+  button {
+    font: inherit; color: inherit; background: #2e3135; border: 1px solid #45494e;
+    border-radius: 7px; padding: 7px 10px; cursor: pointer; touch-action: manipulation;
+  }
+  button:hover { background: #383c41 }
+  button:focus-visible, .knob:focus-visible { outline: 2px solid var(--hot); outline-offset: 2px }
+  button[aria-pressed=true] { background: #5a3420; border-color: var(--hot) }
+  .row { display: flex; gap: 8px; flex-wrap: wrap }
+  .row > button { flex: 1 }
+  .glass {
+    padding: 11px; border-radius: 8px; background: #0b0c0d; transition: box-shadow .2s;
+    box-shadow: 0 0 26px 3px rgb(var(--glow, 0 0 0) / .75);
+  }
+  canvas { display: block; width: 100%; image-rendering: pixelated; border-radius: 2px }
+  .controls { display: flex; align-items: center; justify-content: space-between; margin-top: 18px }
+  .knob, .front { border-radius: 50%; user-select: none; touch-action: none }
+  .knob {
+    width: 78px; height: 78px; padding: 0; position: relative; border: 2px solid #55595f;
+    background: radial-gradient(circle at 35% 30%, #5b6066, #2b2e31 70%);
+  }
+  .knob i {
+    position: absolute; inset: 7px 0 0; margin: auto; width: 4px; height: 17px; bottom: auto;
+    border-radius: 2px; background: var(--text); transform-origin: 50% 30px;
+    transform: rotate(var(--turn, 0deg)); transition: transform .08s;
+  }
+  .down { transform: scale(.94); filter: brightness(1.35) }
+  .front { width: 56px; height: 56px; padding: 0; background: var(--stop); border: 3px solid #7d2018; font-size: 11px; font-weight: 700; color: #fff }
+  .front:hover { background: #e24a3b }
+  .turn { width: 42px; height: 42px; padding: 0; font-size: 19px }
+  dl { display: grid; grid-template-columns: auto 1fr; gap: 3px 14px; margin: 0; font-variant-numeric: tabular-nums }
+  dt { color: var(--quiet) } dd { margin: 0; text-align: right }
+  .on { color: var(--hot); font-weight: 600 }
+  p { margin: 9px 0 0; color: var(--quiet); font-size: 12.5px; min-height: 1.4em }
+  kbd { font: inherit; border: 1px solid #45494e; border-radius: 4px; padding: 0 4px }
+  @media (max-width: 860px) {
+    body { flex-direction: column } aside { flex: none } iframe { flex: none; height: 100vh; border-left: 0 }
+  }
+</style>
+<aside>
+  <section aria-label="Front panel">
+    <div class="glass" id="glass"><canvas id="lcd" width="128" height="64" role="img" aria-label="LCD"></canvas></div>
+    <div class="controls">
+      <button class="turn" id="ccw" aria-label="Turn left">↺</button>
+      <button class="knob" id="knob" aria-label="Knob: click or hold"><i></i></button>
+      <button class="turn" id="cw" aria-label="Turn right">↻</button>
+      <button class="front" id="front" aria-label="Front stop button">STOP</button>
+    </div>
+    <p><kbd>←</kbd> <kbd>→</kbd> turn, <kbd>Space</kbd> press or hold, <kbd>Esc</kbd> stop</p>
+  </section>
+  <section>
+    <h2>Speed</h2>
+    <div class="row" id="speeds"></div>
+    <p id="pace"></p>
+  </section>
+  <section>
+    <h2>Break something</h2>
+    <div class="row">
+      <button id="thermocouple">Unplug thermocouple</button>
+      <button id="element">Weaken element</button>
+    </div>
+    <div class="row" style="margin-top:8px">
+      <button id="kill_on">Kill Klipper, SSR on</button>
+      <button id="kill_off">Kill Klipper, SSR off</button>
+    </div>
+    <p id="broken" role="status"></p>
+  </section>
+  <section>
+    <h2>What the kiln is really doing</h2>
+    <dl id="facts"></dl>
+    <p><label><input type="checkbox" id="sound"> Buzzer</label></p>
+  </section>
+</aside>
+<iframe src="/kiln/" title="Kiln web page"></iframe>
+<script>
+const $ = (id) => document.getElementById(id);
+const glass = $("lcd").getContext("2d");
+let state = null, shown = "", angle = 0;
+
+async function post(what, body) {
+  const reply = await fetch("/sim/api/" + what, { method: "POST", body: JSON.stringify(body) }).catch(() => null);
+  if (!reply?.ok) $("broken").textContent = "The simulator did not accept that";
+}
+
+// Knob and button
+function turn(key) {
+  angle += key === "cw" ? 18 : -18;
+  $("knob").style.setProperty("--turn", angle + "deg");
+  post("key", { key });
+}
+const held = new Set();
+function press(key, down) {
+  if (held.has(key) === down) return;
+  held[down ? "add" : "delete"](key);
+  $(key).classList.toggle("down", down);
+  post("key", { key, down });
+}
+for (const key of ["knob", "front"]) {
+  $(key).onpointerdown = (e) => { $(key).setPointerCapture(e.pointerId); press(key, true); };
+  $(key).onpointerup = $(key).onpointercancel = () => press(key, false);
+}
+for (const key of ["cw", "ccw"]) $(key).onclick = () => turn(key);
+$("knob").addEventListener("wheel", (e) => { e.preventDefault(); turn(e.deltaY > 0 ? "cw" : "ccw"); }, { passive: false });
+const keys = { " ": "knob", Enter: "knob", Escape: "front" };
+addEventListener("keydown", (e) => {
+  const other = e.target.closest?.("button:not(#knob), input");
+  if (e.key === "ArrowLeft" || e.key === "ArrowRight") turn(e.key === "ArrowRight" ? "cw" : "ccw");
+  else if (keys[e.key] && !(other && e.key !== "Escape")) press(keys[e.key], true);
+  else return;
+  e.preventDefault();
+});
+addEventListener("keyup", (e) => keys[e.key] && held.has(keys[e.key]) && press(keys[e.key], false));
+addEventListener("blur", () => [...held].forEach((key) => press(key, false)));
+
+// Speed and faults
+for (const speed of [1, 10, 50, 100]) {
+  const button = document.createElement("button");
+  button.textContent = speed + "×";
+  button.dataset.speed = speed;
+  button.onclick = () => post("speed", { speed });
+  $("speeds").append(button);
+}
+$("thermocouple").onclick = () => post("break", { thermocouple: state.thermocouple === "ok" ? "open" : "ok" });
+$("element").onclick = () => post("break", { element: state.element < 1 ? 1 : 0.5 });
+$("kill_on").onclick = () => post("kill", { ssr: "on" });
+$("kill_off").onclick = () => post("kill", { ssr: "off" });
+
+// Buzzer
+let audio, heard = 0;
+function play(notes) {
+  if (!$("sound").checked) { heard = notes.at(-1)?.[0] ?? heard; return; }
+  audio ??= new AudioContext();
+  const fresh = notes.filter(([t]) => t > heard);
+  if (!fresh.length) return;
+  const start = audio.currentTime + 0.02 - fresh[0][0];
+  fresh.forEach(([t, hz], i) => {
+    if (!hz) return;
+    const tone = audio.createOscillator(), volume = audio.createGain();
+    tone.type = "square"; tone.frequency.value = hz; volume.gain.value = 0.04;
+    tone.connect(volume).connect(audio.destination);
+    tone.start(start + t);
+    tone.stop(start + (fresh[i + 1]?.[0] ?? t + 0.15));
+  });
+  heard = fresh.at(-1)[0];
+}
+
+function draw(hex) {
+  if (hex === shown) return;
+  shown = hex;
+  const image = glass.createImageData(128, 64);
+  for (let i = 0; i < 1024; i++) {
+    const column = parseInt(hex.substr(i * 2, 2), 16);
+    for (let bit = 0; bit < 8; bit++) {
+      const at = (((i >> 7) * 8 + bit) * 128 + (i & 127)) * 4;
+      image.data.set(column >> bit & 1 ? [18, 26, 38, 255] : [205, 219, 228, 255], at);
+    }
+  }
+  glass.putImageData(image, 0, 0);
+}
+const span = (s) => Math.floor(s / 3600) + " h " + String(Math.floor(s / 60) % 60).padStart(2, "0") + " min";
+
+function show(s) {
+  state = s;
+  draw(s.lcd);
+  // The LEDs are dimmed for the eye, not for a screen
+  const glow = s.leds.slice(0, 3).map((v) => Math.min(255, Math.round(255 * (v / 255) ** 0.55)));
+  $("glass").style.setProperty("--glow", glow.join(" "));
+  for (const button of $("speeds").children) button.setAttribute("aria-pressed", +button.dataset.speed === s.wanted_speed);
+  $("pace").textContent = s.normal_for_s ? `Normal speed for ${Math.ceil(s.normal_for_s)} s, after a key` : `Running at ${s.speed}×`;
+  const unplugged = s.thermocouple !== "ok", weak = s.element < 1;
+  $("thermocouple").textContent = unplugged ? "Reconnect thermocouple" : "Unplug thermocouple";
+  $("thermocouple").setAttribute("aria-pressed", unplugged);
+  $("element").textContent = weak ? "Restore element" : "Weaken element";
+  $("element").setAttribute("aria-pressed", weak);
+  $("broken").textContent = s.kill_when ? `Waiting for the SSR to be ${s.kill_when}` : s.klipper === "offline" ? "Klipper was killed. It starts again in a moment" : "";
+  const facts = [
+    ["Temperature", Math.round(s.temp_c * 1.8 + 32) + " °F"],
+    ["Contactor", s.contactor ? "closed" : "open", s.contactor],
+    ["SSR", s.ssr ? "on" : "off", s.ssr],
+    ["Heatsink", Math.round(s.heatsink_c * 1.8 + 32) + " °F"],
+    ["Klipper", s.klipper],
+    ["Simulated so far", span(s.simulated_s - 1000)],
+  ];
+  $("facts").replaceChildren(...facts.flatMap(([name, value, on]) => {
+    const dt = document.createElement("dt"), dd = document.createElement("dd");
+    dt.textContent = name; dd.textContent = value; dd.className = on ? "on" : "";
+    return [dt, dd];
+  }));
+  play(s.notes);
+}
+(async function watch() {
+  try { show(await (await fetch("/sim/api/state")).json()); }
+  catch { $("broken").textContent = "The simulator has stopped"; }
+  setTimeout(watch, 100);
+})();
+</script>
+</html>
