@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; object-src 'none'; base-uri 'none'; img-src 'self' data:"
+    />
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="./kiln.css" />
+    <title>Kiln · Now</title>
+    <script type="module" src="./app.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="wrap">
+        <div class="brand">
+          <svg width="33" height="34" viewBox="0 0 34 34" aria-hidden="true">
+            <path fill="#ba4824" d="M2 31V17a15 15 0 0 1 30 0v14h-5V17a10 10 0 0 0-20 0v14Z" />
+            <path fill="#d66432" d="M10 31V17a7 7 0 0 1 14 0v14h-4V17a3 3 0 0 0-6 0v14Z" />
+          </svg>
+          Kiln
+        </div>
+        <nav class="tabs" aria-label="Kiln">
+          <button data-tab="now">
+            <svg
+              width="18"
+              height="18"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M2 12h5l3-9 4 18 3-9h5" />
+            </svg>
+            Now
+          </button>
+          <button data-tab="programs">
+            <svg
+              width="18"
+              height="18"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M3 19V5m0 14h18M6 15l6-8h5l4 6" />
+            </svg>
+            Programs
+          </button>
+          <button data-tab="logbook">
+            <svg
+              width="18"
+              height="18"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M5 4h14v17H5zM3 7h4M3 12h4M3 17h4M10 9h5m-5 4h5" />
+            </svg>
+            Logbook
+          </button>
+        </nav>
+        <span id="connection" class="live">Connecting</span>
+      </div>
+    </header>
+    <main class="wrap">
+      <div id="warnings" role="alert"></div>
+      <div id="messages" role="status"></div>
+      <div id="active"></div>
+      <section id="now"></section>
+      <section id="programs" hidden></section>
+      <section id="logbook" hidden></section>
+    </main>
+    <dialog class="sheet" aria-labelledby="heading"></dialog>
+  </body>
+</html>
