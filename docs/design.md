@@ -95,7 +95,7 @@ Known WiFi networks are listed in the encrypted secrets, as on the existing Zero
 
 ## Size
 
-About 4,700 lines plus about 3,400 of tests and simulator (estimates; much exists as prototypes). That is far more than the macros it replaces, and most of it is the panel, web page and records. The first real firing needs only stages 1 to 3, about 3,000 lines.
+About 8,300 lines (5,500 in `kiln/`, 2,700 in `web/`), plus about 2,400 of simulator and 10,100 of test code, not counting fixtures. That is far more than the macros it replaces, and most of it is the panel, web page and records. The first real firing needs only stages 1 to 3, which leaves out the web page: about 5,500 lines.
 
 ## Build order
 
