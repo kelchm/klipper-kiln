@@ -1,0 +1,35 @@
+{
+  "format": 1,
+  "id": "glaze_5_bright",
+  "rev": 1,
+  "name": "Bright",
+  "cone": "5",
+  "notes": "Cone 5 oxidation glaze. The peak is chosen for the best Kiwi underglaze color (brightest at cone 4 to 5) and the best surface on 112 Brown. 240 and 240G White will be slightly under-vitrified: use Durable if that matters for the piece.\n\nThe Plainsman C04PLTP drop-and-hold pattern, with the peak raised from 1940 °F (cone 04) to 2135 °F (cone 5). The drop and hold heals pinholes and blisters.",
+  "cool_to_c": null,
+  "segments": [
+    {
+      "rate_c_per_h": 55.56,
+      "target_c": 121.11,
+      "hold_s": 3600,
+      "label": "Preheat"
+    },
+    {
+      "rate_c_per_h": 194.44,
+      "target_c": 1121.11,
+      "hold_s": 0,
+      "label": "Main climb"
+    },
+    {
+      "rate_c_per_h": 55.56,
+      "target_c": 1168.33,
+      "hold_s": 600,
+      "label": "Slow approach to cone 5"
+    },
+    {
+      "rate_c_per_h": 500.0,
+      "target_c": 1121.11,
+      "hold_s": 1800,
+      "label": "Drop and hold"
+    }
+  ]
+}

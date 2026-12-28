@@ -1,0 +1,41 @@
+{
+  "format": 1,
+  "id": "glaze_6_slow_cool",
+  "rev": 1,
+  "name": "SlowCool",
+  "cone": "6",
+  "notes": "Cone 6 oxidation glaze with a controlled cool. Heats like Durable, with a soak at 2100 °F to clear bubbles, then cools slowly from 2100 to 1400 °F so that micro-crystals can form. Better surfaces on reactive and matte glazes. Use it when looks matter more than turnaround.\n\nPlainsman C6DHSC drop-and-hold plus slow cool, unchanged. The last segment cools with the heater on. After it the kiln cools by itself from 1400 °F.",
+  "cool_to_c": null,
+  "segments": [
+    {
+      "rate_c_per_h": 60.0,
+      "target_c": 121.11,
+      "hold_s": 3600,
+      "label": "Preheat"
+    },
+    {
+      "rate_c_per_h": 194.44,
+      "target_c": 1148.89,
+      "hold_s": 900,
+      "label": "Climb and soak"
+    },
+    {
+      "rate_c_per_h": 60.0,
+      "target_c": 1204.44,
+      "hold_s": 600,
+      "label": "Slow approach to cone 6"
+    },
+    {
+      "rate_c_per_h": 500.0,
+      "target_c": 1148.89,
+      "hold_s": 1800,
+      "label": "Drop and hold"
+    },
+    {
+      "rate_c_per_h": 83.33,
+      "target_c": 760.0,
+      "hold_s": 0,
+      "label": "Controlled slow cool"
+    }
+  ]
+}
