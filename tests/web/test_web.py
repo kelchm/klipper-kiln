@@ -1,5 +1,6 @@
 import json
 import shutil
+import socket
 import subprocess
 import threading
 from collections.abc import Iterator
@@ -8,6 +9,7 @@ from urllib.request import urlopen
 
 import pytest
 
+from sim.moonraker import WebSocket
 from tests.web.mock_server import ROOT, Server
 
 HERE = Path(__file__).parent
@@ -35,6 +37,30 @@ def test_static_and_rpc(mock: Server) -> None:
         assert reply.status == 204
         assert "Content-Length" not in reply.headers
     subprocess.run(["node", str(HERE / "rpc.mjs"), base], check=True, timeout=15)
+
+
+def masked(first: int, payload: bytes) -> bytes:
+    """A short frame, as a browser sends it"""
+    mask = b"\x11\x22\x33\x44"
+    body = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+    return bytes([first, 0x80 | len(payload)]) + mask + body
+
+
+@pytest.mark.parametrize("split", [0, 7])
+def test_ping_between_fragments(split: int) -> None:
+    text = b'{"id": 1, "method": "server.info"}'
+    ping, pong = masked(0x89, b"hi"), b"\x8a\x02hi"
+    ours, browser = socket.socketpair()
+    with ours, browser:
+        ours.settimeout(5)
+        browser.settimeout(5)
+        server = WebSocket(ours)
+        browser.sendall(masked(0x01, text[:split]) + ping + masked(0x80, text[split:]))
+        assert server.receive() == json.loads(text)
+        assert browser.recv(100) == pong
+        browser.sendall(ping)
+        assert server.receive() is None
+        assert browser.recv(100) == pong
 
 
 def test_modules() -> None:

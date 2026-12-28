@@ -3,7 +3,7 @@
 The format and its rules are in docs/contract.md, section 6. No Klipper imports.
 
 Three parts:
-- `Log`, `parse`, `digest`, `summarise`: what a file's lines mean. The writer feeds the same `Log`
+- `Log`, `parse`, `digest`: what a file's lines mean. The writer feeds the same `Log`
   line by line, so what it writes and what a reader works out cannot differ.
 - `Disk`: the only code that writes files, in its own thread.
 - `Recorder`: what the Klipper layer calls. Its firing calls only add to memory, never raise and
@@ -29,6 +29,8 @@ from collections.abc import Callable
 from concurrent.futures import Future
 from dataclasses import dataclass, field
 from typing import Any, Concatenate
+
+from .core.files import sync_folder, write_synced
 
 SAMPLE_S = 10
 SYNC_S = 60  # forced to the card at least this often
@@ -56,6 +58,7 @@ BOOT_FILE = "/proc/sys/kernel/random/boot_id"
 
 Line = dict[str, Any] | list[Any]
 Clock = Callable[[float], tuple[float, str]]
+_sync_folder = sync_folder  # replaced in tests
 
 
 def _num(v: Any) -> bool:
@@ -286,10 +289,6 @@ def digest(lines: list[Line], skipped: int = 0) -> Record:
     return Record(log, samples, events, gaps, skipped, *log.date(), plan)
 
 
-def summarise(record: Record) -> dict[str, Any]:
-    return record.log.summary()
-
-
 def read(path: str) -> Record:
     with open(path, "rb") as f:
         return digest(*parse(f.read()))
@@ -405,6 +404,49 @@ def _read_notes(path: str) -> dict[str, Any] | None:
 # ---- Writing
 
 
+def begin_line(
+    rid: int,
+    program: dict[str, Any],
+    start_segment: int,
+    continues: int | None,
+    boot: str,
+    mono: float,
+    unix: float,
+    src: str,
+    info: dict[str, Any],
+) -> dict[str, Any]:
+    return {
+        "v": 1,
+        "id": rid,
+        "t": 0,
+        "e": "begin",
+        "cols": COLS,
+        "sample_s": SAMPLE_S,
+        "program": program,
+        "start_segment": start_segment,
+        "continues": continues,
+        "boot": boot,
+        "mono": mono,
+        "unix": unix,
+        "clock_src": src,
+        "info": info,
+    }
+
+
+def end_line(log: Log, why: str, t: float | None = None) -> dict[str, Any]:
+    """Closes the log. The line still has to be added to it."""
+    log.close(why)
+    started, src = log.date()
+    return {
+        "t": log.last_t if t is None else t,
+        "e": "end",
+        "why": why,
+        "summary": log.summary(),
+        "started": started,
+        "src": src,
+    }
+
+
 def _reason(e: Exception) -> str:
     return (e.strerror if isinstance(e, OSError) else None) or str(e) or type(e).__name__
 
@@ -416,23 +458,12 @@ def _log(text: str, *args: Any, exc: Exception | None = None) -> None:
         logging.log(level, "kiln records: " + text, *args, exc_info=exc)
 
 
-def _sync_folder(folder: str) -> None:
-    fd = os.open(folder, os.O_RDONLY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-
-
 def put(*files: tuple[str, bytes]) -> None:
     """Puts files of one folder in place, in this order, once all of them are safely on the card.
     Each replaces the old one in one step, so a reader or a power cut never sees half of it."""
     try:
         for path, data in files:
-            with open(path + ".tmp", "wb") as f:
-                f.write(data)
-                f.flush()
-                os.fsync(f.fileno())
+            write_synced(path + ".tmp", data)
         for path, _ in files:
             os.replace(path + ".tmp", path)
     except OSError:
@@ -956,22 +987,9 @@ class Recorder:
             self._close(old, log, "superseded")
         rid, self.next_id = self.next_id, self.next_id + 1
         unix, src = self._now(mono)
-        head = {
-            "v": 1,
-            "id": rid,
-            "t": 0,
-            "e": "begin",
-            "cols": COLS,
-            "sample_s": SAMPLE_S,
-            "program": program,
-            "start_segment": start_segment,
-            "continues": continues,
-            "boot": self.boot,
-            "mono": round(mono, 1),
-            "unix": unix,
-            "clock_src": src,
-            "info": info,
-        }
+        head = begin_line(
+            rid, program, start_segment, continues, self.boot, round(mono, 1), unix, src, info
+        )
         head = loads(dumps(head))  # our own copy, and refused here if it isn't JSON
         a = _Active(rid, mono, Log())
         if not self._write(a, [head, self._clock_line(0, mono)], create=True, listed=True):
@@ -1225,23 +1243,13 @@ class Recorder:
         self._close(a.rid, a.log, why, self._reach(a, mono))  # not before the detail's t
 
     def _close(self, rid: int, log: Log, why: str, t: float | None = None) -> None:
-        log.close(why)
-        started, src = log.date()
-        summary = log.summary()
-        end = {
-            "t": log.last_t if t is None else t,
-            "e": "end",
-            "why": why,
-            "summary": summary,
-            "started": started,
-            "src": src,
-        }
+        end = end_line(log, why, t)
         log.add(end)
-        entry = _entry(rid, log.head, summary, started, src)
+        entry = _entry(rid, log.head, end["summary"], end["started"], end["src"])
         then = functools.partial(self._list, rid, entry)
         kept = self.disk.append(_Append(self._path(rid), dumps(end).encode() + b"\n", then=then))
         here = log.sessions[-1]
-        if kept and src == "unset" and here.boot == self.boot:
+        if kept and end["src"] == "unset" and here.boot == self.boot:
             self.undated[rid] = here.mono - here.t
 
     def _resume(self, mono: float, temp: float) -> None:

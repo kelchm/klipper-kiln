@@ -499,9 +499,6 @@ class Serial(serialhdl.SerialReader):  # type: ignore[misc]
         self.connect_file(open(os.devnull, "r+b", 0), dictionary)  # noqa: SIM115
         self.board.serial = self
 
-    def connect_pipe(self, filename: str) -> None:
-        self.connect_uart(filename, 0)
-
     def set_clock_est(self, *args: Any) -> None:
         pass
 

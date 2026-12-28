@@ -117,7 +117,7 @@ def checked(folder: Path, rid: int = 1) -> records.Record:
     record = records.digest(lines, skipped)
     if record.log.end:
         end = record.log.end
-        assert end["summary"] == records.summarise(record)
+        assert end["summary"] == record.log.summary()
         rows = [x for x in lines if isinstance(x, list)]
         assert abs(end["summary"]["on_s"] - sum(r[3] * 10 for r in rows)) < 0.501
         if end["why"] == "cool":

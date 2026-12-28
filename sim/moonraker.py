@@ -18,14 +18,8 @@ from typing import Any
 
 Data = dict[str, Any]
 METHODS = {
-    "printer.info": "info",
-    "printer.objects.list": "objects/list",
-    "printer.objects.query": "objects/query",
     "printer.objects.subscribe": "objects/subscribe",
-    "printer.gcode.script": "gcode/script",
     "printer.emergency_stop": "emergency_stop",
-    "printer.restart": "gcode/restart",
-    "printer.firmware_restart": "gcode/firmware_restart",
 }
 LOOK_S = 0.25  # how often klippy is asked how it is
 SHUTDOWN = "klippy_shutdown"
@@ -127,8 +121,9 @@ class WebSocket:
         self._write(1, json.dumps({"jsonrpc": "2.0", **message}).encode())
 
     def receive(self) -> Data | None:
-        """None if it was only a ping"""
+        """None if it was only a ping. One between a message's fragments doesn't end the message"""
         message = b""
+        started = False
         while True:
             first, size = self._read(2)
             if not size & 0x80:
@@ -146,8 +141,10 @@ class WebSocket:
                 raise Gone
             if kind == 9:
                 self._write(10, payload)
-                return None
+                if not started:
+                    return None
             if kind in (0, 1):
+                started = True
                 message += payload
                 if first & 0x80:
                     request: Data = json.loads(message)

@@ -429,7 +429,9 @@ class Controller:
                 self._expect(args.get("expect_change"))
                 if name not in ("start", "save_changes"):  # these look again after a wait
                     args.pop("expect_change", None)
-            extra = getattr(self, f"_do_{name}")(**args)
+            # What the core can do by itself has no method here
+            do = getattr(self, f"_do_{name}", None) or getattr(self.core, name)
+            extra = do(**args)
             if name in FIRING:
                 self._follow(self.reactor.monotonic())
             return done(self.core.change, extra)
@@ -537,26 +539,8 @@ class Controller:
     def _do_manual(self, target_c: float, hold_s: float | None = None) -> None:
         self._begin(lambda: self.core.manual(target_c, hold_s))
 
-    def _do_pause(self) -> None:
-        self.core.pause()
-
-    def _do_resume(self) -> None:
-        self.core.resume()
-
-    def _do_skip(self) -> None:
-        self.core.skip()
-
-    def _do_adjust_hold(self, delta_s: float) -> None:
-        self.core.adjust_hold(delta_s)
-
-    def _do_adjust_target(self, delta_c: float) -> None:
-        self.core.adjust_target(delta_c)
-
     def _do_acknowledge(self) -> None:
         self.core.acknowledge(interrupted=self.recorder.interrupted() is not None)
-
-    def _do_clear_fault(self) -> None:
-        self.core.clear_fault()
 
     def _do_save_changes(self, expect_change: int | None = None) -> dict[str, Any]:
         core, library = self.core, self.library

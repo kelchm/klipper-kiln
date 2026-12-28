@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 from . import records
+from .core.firing import Limits
 
 # Only the day is known. Noon in New York is the same day all over the Americas and Europe
 STARTED = round(datetime(2026, 6, 28, 16, tzinfo=UTC).timestamp())
@@ -44,22 +45,7 @@ PROGRAM: dict[str, Any] = {
 }
 MANUAL_PLAN = [{"rate_c_per_h": None, "target_c": FULL_POWER_C, "hold_s": 0, "label": "Manual"}]
 # The macros had no such limits. The format wants them, so these are today's
-LIMITS: dict[str, float] = {
-    "min_target_c": 20.0,
-    "max_target_c": 1230.0,
-    "nudge_c": 50.0,
-    "min_rate_c_per_h": 1.0,
-    "max_rate_c_per_h": 3000.0,
-    "max_segments": 20,
-    "max_hold_s": 86400,
-    "max_program_s": 259200,
-    "manual_hold_s": 14400,
-    "pause_max_s": 7200,
-    "holdback_c": 15.0,
-    "arrive_c": 5.0,
-    "heatsink_warn_c": 80.0,
-    "heatsink_max_c": 90.0,
-}
+LIMITS = Limits().shown()
 
 
 @dataclass
@@ -158,38 +144,13 @@ def convert(source: Path, rid: int) -> tuple[list[records.Line], dict[str, Any]]
     """The record's lines and its notes"""
     began, log = read_log(source / "accel_run_full.log")
     snapshot = read_snapshot(source / "tempstore_snapshot.json", log)
-    begin = {
-        "v": 1,
-        "id": rid,
-        "t": 0,
-        "e": "begin",
-        "cols": records.COLS,
-        "sample_s": records.SAMPLE_S,
-        "program": PROGRAM,
-        "start_segment": 1,
-        "continues": None,
-        "boot": "imported",
-        "mono": 0.0,
-        "unix": began,
-        "clock_src": "unset",
-        "info": {"release": "macros", "limits": LIMITS},
-    }
+    info = {"release": "macros", "limits": LIMITS}
+    begin = records.begin_line(rid, PROGRAM, 1, None, "imported", 0.0, began, "unset", info)
     clock = {"t": 0, "e": "clock", "unix": began, "src": "unset"}
     body = events(log) + samples(log, snapshot)
     body.sort(key=lambda x: x[0] if isinstance(x, list) else x["t"])  # events first at the same t
     lines: list[records.Line] = [begin, clock, *body]
-    record = records.digest(lines)
-    record.log.close("restart")
-    lines.append(
-        {
-            "t": record.log.last_t,
-            "e": "end",
-            "why": "restart",
-            "summary": records.summarise(record),
-            "started": record.started,
-            "src": record.clock,
-        }
-    )
+    lines.append(records.end_line(records.digest(lines).log, "restart"))
     off = [r.t for a, r in itertools.pairwise(log) if a.target and not r.target]
     marker = next(x for x in (source / "accel_run_full.log").read_text().split() if "ts=" in x)
     fan = int(marker.removeprefix("ts=")) - began
