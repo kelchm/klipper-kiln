@@ -75,7 +75,7 @@ After the first deploy with the module:
 
 What it keeps in `/var/lib/kiln`, which no deploy or switch deletes:
 
-- **`programs/`:** the four starter programs are copied from `programs/` only when missing. Edited ones are never overwritten, so a later change to a starter program in Git does not reach the kiln. Deleted ones stay deleted. Mainsail shows this folder as `programs` among its config files.
+- **`programs/`:** the four starter programs are copied from `programs/` only when missing. Edited ones are never overwritten, so a later change to a starter program in Git does not reach the kiln. One deleted on the panel or web page, or through the module's API, leaves `<id>.json.deleted` behind and is not copied again. Mainsail shows this folder as `programs` among its config files. Deleting a starter program there leaves no such file, so it is back the next time Klipper starts.
 - **`records/`:** one set of files per firing. nginx serves them read-only, also when Klipper is down.
 - **`fault.json`:** a fault that hasn't been cleared yet.
 
@@ -97,7 +97,7 @@ Replace the last line with any of these:
 | `packages.aarch64-linux.{klipper,klipper-mcu,toplevel,sdImage}` | It builds |
 | `packages.aarch64-linux.{toplevelModule,sdImageModule}` | The same host with the Python module builds |
 | `checks.aarch64-linux.macro-config` | The packaged macros load in this Klipper, against the command sets of both boards and the Linux MCU |
-| `checks.aarch64-linux.module-config` | The Python module and its config load in the same way, and the boards, pins and heater settings are those of the macros and of the simulator |
+| `checks.aarch64-linux.module-config` | The Python module and its config load in the same way, and the boards, pins, heater settings and temperature limits are those of the macros and of the simulator |
 | `checks.aarch64-linux.heat-check` | Every heat state, including no answer and nonsense, gets the safe verdict |
 | `checks.aarch64-linux.wifi-recovery` | It never reboots with heat on or unknown |
 | `checks.aarch64-linux.deploy` | Against a fake kiln, `deploy.sh` never deploys with heat on, keeps the rollback timer when the new system is unhealthy, and makes only a tested system the boot default |

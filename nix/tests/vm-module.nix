@@ -1,7 +1,8 @@
 # The Python module on the kiln role, in a VM with two networks: eth1 stands in
 # for the kiln's WiFi, eth2 for NetBird. It boots with the macros and then moves
-# to the module, as the kiln will. First with the config as it ships and no USB
-# boards, then with simulated ones, without the panel, so that Klippy is ready.
+# to the module, as the kiln will. First with the config as it ships, a stand-in for
+# the Pi's temperature and no USB boards. Then with simulated boards, without the
+# panel, so that Klippy is ready.
 { pkgs, klipper }:
 let
   boards = pkgs.callPackage ./simulated-boards.nix { inherit klipper; };
@@ -29,11 +30,21 @@ let
     #*# pid_ki = 1
     #*# pid_kd = 1
   '';
+  # VMs have no CPU temperature, which the config reads.
+  withFakeCpuTemperature =
+    printerCfg:
+    pkgs.runCommand "kiln-module-config-vm" { } ''
+      sed 's|^sensor_type: temperature_host$|&\nsensor_path: ${pkgs.writeText "cpu-temperature" "40000\n"}|' \
+        ${printerCfg} > $out
+      grep -q ^sensor_path: $out
+    '';
+  # The simulated Expander is no STM32, so it has no chip temperature either.
   withoutPanel =
     printerCfg:
     pkgs.runCommand "kiln-module-config-no-panel" { } ''
-      awk '/^\[/ { drop = /^\[(mcu menu|kiln_panel|neopixel .*)\]/ } !drop' ${printerCfg} > $out
-      if grep menu: $out; then exit 1; fi
+      awk '/^\[/ { drop = /^\[(mcu menu|kiln_panel|neopixel .*|temperature_sensor mcu_.*)\]/ } !drop' \
+        ${printerCfg} > $out
+      if grep menu $out; then exit 1; fi
     '';
 in
 pkgs.testers.runNixOSTest {
@@ -58,14 +69,17 @@ pkgs.testers.runNixOSTest {
       kiln.web.interface = "eth2";
       kiln.release = release;
 
-      specialisation.module.configuration = {
-        kiln.controller = "module";
-      };
+      specialisation.module.configuration =
+        { options, ... }:
+        {
+          kiln.controller = "module";
+          kiln.klipperConfig = withFakeCpuTemperature options.kiln.klipperConfig.default;
+        };
       specialisation.boards.configuration =
         { config, options, ... }:
         {
           kiln.controller = "module";
-          kiln.klipperConfig = withoutPanel options.kiln.klipperConfig.default;
+          kiln.klipperConfig = withoutPanel (withFakeCpuTemperature options.kiln.klipperConfig.default);
           # Where the real Expander appears.
           systemd.services.expander = {
             wantedBy = [ "klipper-mcu.service" ];
@@ -154,6 +168,10 @@ pkgs.testers.runNixOSTest {
         kiln.succeed("grep -q 'SAVE_CONFIG' ${stateDir}/config/printer.cfg")
         settings = api("/printer/objects/query?configfile")["status"]["configfile"]["settings"]
         assert settings["heater_generic kiln"]["control"] == "watermark", settings
+        guards = {"pi_cpu": (0, 90), "mcu_expander": (0, 100), "mcu_menu": (0, 100), "ssr_heatsink": (-20, 150)}
+        for name, limits in guards.items():
+            sensor = settings[f"temperature_sensor {name}"]
+            assert (sensor["min_temp"], sensor["max_temp"]) == limits, sensor
         # What was read from the config, defaults included. The panel has no status
         # to list, and Klipper's own guards would show up here if they had loaded.
         assert settings["kiln_panel"]["cs_pin"] == "menu:PA4", settings
@@ -171,12 +189,14 @@ pkgs.testers.runNixOSTest {
             f"echo edited > {PROGRAMS}/bisque_06.json",
             f"mv {PROGRAMS}/glaze_5_bright.json {PROGRAMS}/glaze_5_bright.json.deleted",
             f"rm {PROGRAMS}/glaze_6_durable.json",
+            f"touch {PROGRAMS}/.starter.old",  # from a power cut
             "systemctl restart klipper",
         )
         kiln.wait_until_succeeds(f"test -e {PROGRAMS}/glaze_6_durable.json", timeout=30)
         kiln.wait_until_fails("systemctl is-active kiln-starter-programs", timeout=30)
         assert kiln.succeed(f"cat {PROGRAMS}/bisque_06.json") == "edited\n"
         kiln.fail(f"test -e {PROGRAMS}/glaze_5_bright.json")
+        kiln.fail(f"ls -A {PROGRAMS} | grep starter")
         kiln.succeed(f"rm {PROGRAMS}/*")
 
     with subtest("with boards, Klippy is ready"):
@@ -187,6 +207,7 @@ pkgs.testers.runNixOSTest {
         found = status()
         assert (found["state"], found["release"], found["fault"]) == ("idle", "${release}", None), found
         assert heat() == 0
+        assert api("/printer/objects/query?temperature_sensor%20pi_cpu")["status"]["temperature_sensor pi_cpu"]["temperature"] == 40
         listed = api("/printer/kiln/programs", {})
         assert listed["ok"] and len(listed["programs"]) == 4 and not listed["bad"], listed
 

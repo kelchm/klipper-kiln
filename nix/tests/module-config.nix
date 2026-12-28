@@ -29,7 +29,14 @@ let
     assert not [name for name in module if name.startswith(("gcode_macro", "menu", "include"))]
 
     # The same boards, pins and settings as the macros, apart from the sensor type.
-    for name in ["mcu", "mcu host", "mcu menu", "printer", "temperature_sensor ssr_heatsink"]:
+    for name in ["mcu", "mcu host", "mcu menu", "printer"]:
+        assert module[name] == macros[name], name
+    # Limits included: Klipper shuts down when one of these leaves its range.
+    sensors = {f"temperature_sensor {n}" for n in ["ssr_heatsink", "pi_cpu", "mcu_expander", "mcu_menu"]}
+    for config in (module, macros):
+        assert {name for name in config if name.startswith("temperature_sensor ")} == sensors
+    for name in sensors:
+        assert {"min_temp", "max_temp"} <= set(macros[name]), name
         assert module[name] == macros[name], name
     heater = macros["heater_generic kiln"] | {"sensor_type": "KILN_MAX31856"}
     assert module["heater_generic kiln"] == heater
@@ -52,7 +59,8 @@ let
 in
 runCommand "kiln-module-config-test" { nativeBuildInputs = [ python3 ]; } ''
   python3 ${compare} ${printerCfg} ${../../sim/sim.cfg} \
-    ${../../config}/{kiln,sensors,outputs,display}.cfg | tee $out
+    ${../../config/kiln.cfg} ${../../config/sensors.cfg} \
+    ${../../config/outputs.cfg} ${../../config/display.cfg} | tee $out
 
   mkdir -p data/{programs,records,gcodes}
   sed "s|/var/lib/kiln|$PWD/data|" ${printerCfg} > printer.cfg

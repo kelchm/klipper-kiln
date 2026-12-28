@@ -5,12 +5,14 @@
   sops-nix,
 }:
 let
-  klipper = kiln.config.services.klipper.package;
+  # Whatever nix/hosts/kiln.nix chooses, the macros are tested with the macros.
+  kilnMacros = kiln.extendModules { modules = [ { kiln.controller = pkgs.lib.mkForce "macros"; } ]; };
+  klipper = kilnMacros.config.services.klipper.package;
   klipperWithModule = kilnModule.config.services.klipper.package;
   hostMcu = pkgs.callPackage ../packages/klipper-mcu.nix { inherit klipper; };
   macro-config = pkgs.callPackage ./macro-config.nix {
     inherit klipper hostMcu;
-    printerCfg = kiln.config.kiln.klipperConfig;
+    printerCfg = kilnMacros.config.kiln.klipperConfig;
   };
   secrets = pkgs.callPackage ./secrets.nix { };
 in

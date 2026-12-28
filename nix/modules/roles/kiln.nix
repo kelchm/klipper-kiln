@@ -145,14 +145,22 @@ in
       };
       script = ''
         cd ${stateDir}/programs
+        rm -f .starter.*  # left by a power cut
         for file in ${starterPrograms}/*.json; do
           name=''${file##*/}
           if [ -e "$name" ] || [ -e "$name.deleted" ]; then continue; fi
-          # In one step, or a power cut could leave half a program for good.
-          cp --no-preserve=all "$file" "$name.new"
-          sync "$name.new"
-          mv "$name.new" "$name"
-          echo "copied $name"
+          # Linked in one step, once it is on the card. A power cut can't leave half a
+          # program, and one that was saved meanwhile stays, as ln never overwrites.
+          new=$(mktemp .starter.XXXXXX)
+          cat "$file" > "$new"
+          chmod 0644 "$new"
+          sync "$new"
+          if ln -T "$new" "$name"; then
+            echo "copied $name"
+          elif ! [ -e "$name" ]; then
+            exit 1
+          fi
+          rm "$new"
         done
       '';
     };

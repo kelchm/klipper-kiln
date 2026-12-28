@@ -57,6 +57,24 @@ writeTextDir "printer.cfg" ''
   min_temp: -20
   max_temp: 150
 
+  # Klipper shuts down, heat off, if one of these leaves its range.
+  [temperature_sensor pi_cpu]
+  sensor_type: temperature_host
+  min_temp: 0
+  max_temp: 90
+
+  [temperature_sensor mcu_expander]
+  sensor_type: temperature_mcu
+  sensor_mcu: mcu
+  min_temp: 0
+  max_temp: 100
+
+  [temperature_sensor mcu_menu]
+  sensor_type: temperature_mcu
+  sensor_mcu: menu
+  min_temp: 0
+  max_temp: 100
+
   # The module names the pins of the knob, front button and buzzer itself.
   [kiln_panel]
   spi_bus: spi1

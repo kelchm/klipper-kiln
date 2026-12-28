@@ -51,7 +51,7 @@
       # kiln over, set kiln.controller in nix/hosts/kiln.nix: deploy.sh only ever
       # builds the host above.
       nixosConfigurations.kiln-module = kiln.extendModules {
-        modules = [ { kiln.controller = "module"; } ];
+        modules = [ { kiln.controller = nixpkgs.lib.mkForce "module"; } ];
       };
 
       packages.${system} = {
