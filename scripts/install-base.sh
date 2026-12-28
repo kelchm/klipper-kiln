@@ -98,26 +98,26 @@ sudo chown $KU:$KU $KH/kiln_data/systemd/klipper.env
 
 sudo tee /etc/systemd/system/klipper.service >/dev/null <<UNIT
 [Unit]
-Description=Klipper 3D Printer Firmware
-Documentation=https://www.klipper3d.org/
-After=network-online.target
+Description=Klippy, the Klipper host process, running the kiln
 Wants=network-online.target
-StartLimitIntervalSec=600
+After=network-online.target
+# Give up after three crashes in ten minutes instead of looping out of memory.
 StartLimitBurst=3
-
-[Install]
-WantedBy=multi-user.target
+StartLimitIntervalSec=600
 
 [Service]
-Type=simple
 User=$KU
 Group=$KU
-RemainAfterExit=yes
 WorkingDirectory=$KH/klipper
+# Sets KLIPPER_ARGS
 EnvironmentFile=$KH/kiln_data/systemd/klipper.env
 ExecStart=$KH/klippy-env/bin/python \$KLIPPER_ARGS
 Restart=on-failure
 RestartSec=10
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
 UNIT
 sudo systemctl daemon-reload
 sudo systemctl enable klipper
@@ -144,33 +144,40 @@ if ! sudo -u $KU grep -q '^\[authorization\]' $KH/kiln_data/config/moonraker.con
     sudo -u $KU bash -c "cat >> $KH/kiln_data/config/moonraker.conf" <<'MR'
 
 [authorization]
+# No login: anyone on a private or link-local network is trusted.
 force_logins: False
-cors_domains:
-    *.local
-    *.lan
-    *://localhost
-    *://localhost:*
-    *://app.fluidd.xyz
-    *://my.mainsail.xyz
 trusted_clients:
-    10.0.0.0/8
     127.0.0.0/8
-    169.254.0.0/16
+    ::1/128
+    10.0.0.0/8
     172.16.0.0/12
     192.168.0.0/16
+    169.254.0.0/16
     FE80::/10
-    ::1/128
+# Other places the web page may be opened from.
+cors_domains:
+    *://localhost
+    *://localhost:*
+    *.local
+    *.lan
+    *://my.mainsail.xyz
+    *://app.fluidd.xyz
+
 [file_manager]
 enable_object_processing: False
+
 [history]
+
 [octoprint_compat]
+
 [update_manager]
-refresh_interval: 168
 enable_auto_refresh: True
+refresh_interval: 168
+
 [update_manager mainsail]
 type: web
-channel: stable
 repo: mainsail-crew/mainsail
+channel: stable
 path: /var/www/mainsail
 MR
 fi
@@ -189,42 +196,46 @@ sudo chown -R www-data:www-data /var/www/mainsail
 
 log "nginx site for Mainsail"
 sudo tee /etc/nginx/sites-available/mainsail >/dev/null <<'NGINX'
-upstream apiserver { server 127.0.0.1:7125; }
-
+# Mainsail's static files, with Moonraker behind the same port.
 server {
     listen 80 default_server;
     listen [::]:80 default_server;
+    server_name _;
+    root /var/www/mainsail;
     access_log /var/log/nginx/mainsail-access.log;
     error_log /var/log/nginx/mainsail-error.log;
-    root /var/www/mainsail;
-    index index.html;
-    server_name _;
+
+    # Uploads can be any size, and stream through instead of filling the card.
     client_max_body_size 0;
     proxy_request_buffering off;
 
-    location / { try_files $uri $uri/ /index.html; }
-    location = /index.html { add_header Cache-Control "no-store, no-cache, must-revalidate"; }
+    # Both proxied locations inherit these.
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Scheme $scheme;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header Connection $http_connection;
+    proxy_set_header Upgrade $http_upgrade;
 
-    location /websocket {
-        proxy_pass http://apiserver/websocket;
-        proxy_http_version 1.1;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection $http_connection;
-        proxy_set_header Host $http_host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Scheme $scheme;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_read_timeout 86400;
+    # Any other path is a page inside the app.
+    location / {
+        try_files $uri $uri/ /index.html;
     }
-    location ~ ^/(printer|api|access|machine|server)/ {
-        proxy_pass http://apiserver$request_uri;
-        proxy_http_version 1.1;
-        proxy_set_header Upgrade $http_upgrade;
-        proxy_set_header Connection $http_connection;
-        proxy_set_header Host $http_host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Scheme $scheme;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+
+    # Always fetch the entry page again, so an update shows at once.
+    location = /index.html {
+        add_header Cache-Control no-store;
+    }
+
+    location ~ ^/(access|api|machine|printer|server)/ {
+        proxy_pass http://127.0.0.1:7125;
+    }
+
+    # Stays open for as long as the page does.
+    location /websocket {
+        proxy_pass http://127.0.0.1:7125;
+        proxy_read_timeout 1d;
     }
 }
 NGINX

@@ -1,210 +1,37 @@
-# Bench → operational kiln
+# Bench test · element disconnected
 
-Path from current state (stub program runner, no real heat) to a kiln
-that fires actual schedules. Most of the work is Klipper-side; the
-"first 240V" step is a brief checkpoint, not the focus.
+**Unplug the kiln, disconnect the heating element, and insulate its leads before starting.**
+Verify power is off before touching wiring. Keep the element isolated throughout.
 
-## Where we are
+Date __________________  Software release __________________  Operator __________________
 
-- Outputs wired and bench-verified (M0 → SSR, M1 → contactor, manual
-  duty cycle confirmed on the bench)
-- Heatsink thermistor reads sane
-- Display + state machine + neopixels driven by `KILN_SET_STATE`
-- Stub runner advances setpoint through ramp+hold but **does not drive
-  the SSR** — chamber is a passive observer
+The new controller has not yet run on the real boards or kiln. These are expected results.
+**Do not reconnect the element until tests 4, 6 (both trials) and 10 pass.**
 
-The chamber is not actually heated by anything we've built yet.
-Everything below is closing that loop.
+Power only the bench controls. Use a **manual hold at 100 °C (212 °F)** unless stated.
+“Heating” means a heat command. Watch the SSR indicator and time the actual contactor
+from each action until it opens. Restore connections, clear faults and start a fresh hold as needed.
 
-## 1. Convert SSR to a Klipper heater
+With the element disconnected, expect a 100 °C hold to trip `Not heating` after about 20 minutes.
 
-Replace `[output_pin ssr]` with `[heater_generic]` so Klipper's
-control loop can drive duty. Test macros (`SSR_ON`, `SSR_DUTY`, etc.)
-still work via `SET_HEATER_TEMPERATURE` for direct override.
+| # | Pass | What to do | What to expect | Result / Notes |
+|---|---|---|---|---|
+| 1 | [ ] | Power on. Then warm the thermocouple (TC) tip by hand. | Panel ready unaided. Reading within 3 °C of room temperature, then rises. | Room ____ °C / TC ____ °C |
+| 2 | [ ] | Start a hold. Press the front button. | Contactor closes, then opens in < 1 s. | ____ s |
+| 3 | [ ] | Disconnect the TC for 2 s during heating. | Heating continues. Bad-reading count rises. | Count ____ |
+| **4** | [ ] | **Leave the TC disconnected for 5 min during a hold. Record the reading.** | **Contactor opens in 5–8 s.** `no_reading` fault. Panel shows `No thermocouple signal`, diagnostics show `TC open`, and `sensor.problem` reads `thermocouple open`. | ____ s / reading __________ |
+| 5 | [ ] | Pull the sensor board’s data wire while heating. | Contactor opens in < 10 s. TC fault. | ____ s |
+| **6** | [ ] | **Send `kill -9` to Klipper with the SSR on. Repeat with the SSR off and contactor closed.** For the second hold, set the target just below the TC reading. | **Contactor opens in < 6 s both times.** After each restart, the panel shows `STOPPED` and the web page shows `Interrupted`. | On ____ s / off ____ s |
+| 7 | [ ] | Send `kill -STOP` to Klipper. After 20 s send `kill -CONT`. | Contactor opens in < 6 s. Panel recovers. | ____ s |
+| 8 | [ ] | Unplug Expander USB. Wait for the contactor to open, then reconnect. | Contactor opens. Controller restarts unaided within about 90 s of reconnecting. Expect `STOPPED` on the panel and `Interrupted` on the web page, or a latched fault. | Restart in ____ s |
+| 9 | [ ] | Repeat with panel USB. Check the web page and note the LCD while unplugged. | Contactor opens. Controller restarts unaided within about 90 s of reconnecting. Expect `STOPPED` on the panel and `Interrupted` on the web page, or a latched fault. | ____ s / LCD __________ |
+| **10** | [ ] | **Pull Pi power while heating. Restore power after the contactor opens.** | **Contactor opens in < 6 s.** After boot, the panel shows `STOPPED`, the web page shows `Interrupted`, and heat stays off. | ____ s / display ________ |
+| 11 | [ ] | Send `TEMPERATURE_WAIT` from Mainsail. Press the front button while it waits. | Contactor opens in < 1 s. | ____ s |
+| 12 | [ ] | Lower the heatsink stop limit to 30 °C. Warm the sensor by hand. **Restore the original limit.** | Heatsink fault. Contactor opens. | Trip ____ °C / restored ____ °C |
+| 13 | [ ] | Compare heatsink sensor with a thermometer. Check the installed SSR’s datasheet. | Readings agree within instrument accuracy. Ratings support an 80 °C warning and 90 °C stop. | Sensor ____ °C / reference ____ °C / SSR ________ |
+| 14 | [ ] | Try a deploy while heating. | Deploy refused while heating. See the separate [broken-release and rollback drill](nixos.md#rollback-drill) ([#10](https://github.com/kelchm/klipper-kiln/issues/10)). | Refused ____ |
+| 15 | [ ] | Switch the contactor 50 times. Check sensor counters for this interval. | Neither `bad_readings` nor `rewrites` increases. If either rises, check wiring and noise. | `bad_readings` Δ ____ / `rewrites` Δ ____ |
+| 16 | [ ] | Run a 24 h manual hold at room temperature (minimum target 20 °C). Log free memory at 0, 12 and 24 h. | TC stays within 5 °C of target so hold time counts. Steady memory, no restarts or lost connections. | ____ / ____ / ____ MiB |
 
-```
-[heater_generic kiln]
-heater_pin: PA0
-max_power: 1.0
-sensor_type: MAX31856
-sensor_pin: host:gpio8
-spi_bus: spidev0.0
-tc_type: K
-tc_use_50Hz_filter: False
-tc_averaging_count: 1
-control: watermark   # placeholder; replaced by `pid` after calibration
-min_temp: -50
-max_temp: 1300
-```
-
-Notes:
-
-- `heater_pin: PA0` — same M0/PA0 the bench-test config used. Drop
-  the separate `[output_pin ssr]` block at the same time.
-- `sensor_type: MAX31856` here means the chamber TC becomes the
-  heater's own sensor. The standalone
-  `[temperature_sensor kiln_chamber]` block goes away — its readings
-  are now available as `printer["heater_generic kiln"].temperature`.
-- `control: watermark` (bang-bang) is just a stable default until PID
-  calibration runs. Don't fire schedules in watermark mode.
-
-Update the display templates to read from `heater_generic kiln`
-instead of `temperature_sensor kiln_chamber`. Same for the watchdog
-threshold checks.
-
-## 2. First mains-on (brief)
-
-Goal: prove power flows through the contactor and element under
-Klipper's control. ~5 minutes of testing, not 5 hours.
-
-```
-COIL_ON                                 # contactor closes
-SET_HEATER_TEMPERATURE HEATER=kiln TARGET=80   # 80°C target
-```
-
-Watch:
-
-- Chamber temp climbs (any rate at all is fine — proves the loop
-  closes)
-- Heatsink temp stays bounded — should top out maybe 40-50°C in this
-  short test. If it climbs above 60°C in under 5 minutes, SSR
-  thermal contact is bad before we even start tuning
-- Watchdog stays quiet
-
-```
-SET_HEATER_TEMPERATURE HEATER=kiln TARGET=0
-COIL_OFF
-```
-
-If anything is weird here, stop and debug before moving to PID.
-This is a "does the wire path work" check, nothing more.
-
-## 3. PID calibration
-
-Klipper's `PID_CALIBRATE` does the work. Pick a calibration target
-that exercises the kiln in its likely operating range — for a Cone 6
-fire, calibrate around 1000°C; for low-fire glass, 700°C.
-
-Calibration target reference (start low, recalibrate at higher temps
-once you have a baseline):
-
-| Use case | Calibration target |
-|---|---|
-| Initial sanity | 200°C |
-| Low-fire glass | 700°C |
-| Bisque / mid-fire | 950°C |
-| Cone 6 stoneware | 1200°C |
-
-```
-PID_CALIBRATE HEATER=kiln TARGET=200
-```
-
-Klipper drives the element through ~3-4 ramp/cool cycles and prints
-`Kp`, `Ki`, `Kd` to the log. Plot the cycles in Mainsail; you want
-to see clean oscillation with a stable peak-to-peak amplitude.
-
-Issues to watch for during calibration:
-
-- **Asymmetric oscillation** (slow heat-up, fast cool-down or vice
-  versa): expected. Kilns lose heat passively much slower than they
-  gain it actively. Klipper handles this.
-- **Watchdog trips during calibration**: heatsink crossed 80°C
-  during sustained heat. Bump the watchdog threshold or fix the
-  thermal contact before continuing.
-- **Calibration completes but PID values look extreme** (Kp > 100
-  or Ki < 0.001): the calibration target was likely too low for the
-  kiln's thermal mass. Retry at a higher target.
-
-Save the values:
-
-```
-SAVE_CONFIG
-```
-
-This persists Kp/Ki/Kd into `printer.cfg`'s `[SAVE_CONFIG]` block.
-Klipper restarts; the `control: watermark` line is replaced with
-`control: pid` + the calibrated values.
-
-## 4. Validate the PID tuning
-
-Three tests, in order:
-
-### a) Setpoint step response
-
-```
-SET_HEATER_TEMPERATURE HEATER=kiln TARGET=500
-```
-
-Plot chamber temp in Mainsail. What good looks like:
-
-- Reaches target within 60-90 minutes for a typical hobby kiln
-- Overshoots by < 20°C at peak
-- Settles within ±2°C of target within 15 minutes after first
-  crossing
-- No sustained oscillation (small ripple is fine)
-
-If overshoot is > 50°C or oscillation persists > 30 minutes,
-recalibrate at the actual target temp.
-
-### b) Holding stability
-
-After step response settles, leave at target for 30 minutes.
-Chamber temp should track within ±2°C the whole time. Any drift
-beyond ±5°C means PID can't hold against ambient losses → may
-need higher Ki.
-
-### c) Slow ramp
-
-Set up a slow ramp via the stub runner (once we wire it to
-SET_HEATER_TEMPERATURE):
-
-```
-KILN_START_PROGRAM RATE=100 TARGET=500
-```
-
-What good looks like: chamber tracks setpoint within ±10°C during
-the ramp. If lag is consistently > 20°C, the ramp rate exceeds
-what the heater can deliver — that's a kiln physics limit, not a
-PID issue. Slow the rate.
-
-## 5. First real firing schedule
-
-A typical bisque schedule (Cone 06 ≈ 1828°F / 998°C, simplified):
-
-| Segment | Rate | Target | Hold |
-|---|---|---|---|
-| 1 | 100°F/hr | 200°F | 0 (water smoke) |
-| 2 | 250°F/hr | 1000°F | 0 |
-| 3 | 108°F/hr | 1828°F | 10 min |
-| Cool | passive | — | — |
-
-Convert to °C internally for state machine vars.
-
-Things to instrument before running this:
-
-- Cool-down logging — the kiln's passive cool rate tells you what
-  ramp rate you can hold during cooling-controlled schedules
-- Heatsink temp throughout — establishes the normal operating
-  envelope so the watchdog threshold is informed by data, not guess
-- Peak chamber temp + time-at-temp logged in `_KILN_STATE.peak_c` and
-  whatever elapsed counter we end up using
-
-This is also the first run where the operator should NOT be in
-the building unattended. Stay nearby.
-
-## 6. Operational milestones (in order)
-
-After the first successful bisque:
-
-- [ ] PID re-calibrated at the high end of typical operating range
-      (≥ 1200°C if you fire Cone 6)
-- [ ] Cooling-controlled schedules tested (kiln can hit cooling
-      targets, not just ramping ones)
-- [ ] Save_variables-backed program library so users can pick from
-      multiple schedules in the menu
-- [ ] Persistence of `_KILN_STATE` across klippy restarts (currently
-      everything resets to idle on reload)
-- [ ] Network notification on program complete / fault (Moonraker
-      has hooks for this — push notification via ntfy or similar)
-
-After that the controller is operational for routine use.
+All 16 must pass to complete [the bench test (#6)](https://github.com/kelchm/klipper-kiln/issues/6).
+Then follow [the attended full-power run and first bisque and glaze firings (#7)](https://github.com/kelchm/klipper-kiln/issues/7).
