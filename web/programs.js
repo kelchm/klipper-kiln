@@ -7,6 +7,7 @@ import {
   check,
   cone,
   cones,
+  deleteButton,
   div,
   el,
   field,
@@ -14,6 +15,7 @@ import {
   notice,
   numeric,
   row,
+  segmentDirection,
   select,
   small,
   stack,
@@ -60,19 +62,15 @@ export async function programs(ctx) {
           ),
           card(el("h2", "", "Program steps"), steps(program.segments, program.cool_to_c)),
         ),
-        button(
+        deleteButton(
+          ctx,
           "Delete program",
-          () =>
-            ctx.confirm(
-              "Delete " + program.name + "?",
-              "This removes the saved program. A firing in progress keeps its copy.",
-              "Delete program",
-              async () => {
-                await link.command("program_delete", { id, rev: program.rev });
-                if (pane.isConnected) reload();
-              },
-            ),
-          "link remove connected",
+          program.name,
+          "This removes the saved program. A firing in progress keeps its copy.",
+          async () => {
+            await link.command("program_delete", { id, rev: program.rev });
+            if (pane.isConnected) reload();
+          },
         ),
       );
     } catch (e) {
@@ -159,12 +157,12 @@ function stepEditor(original, remove) {
     if (!between(step.hold_s, 0, maxHold)) problems.push(`Hold must be 0–${maxHold / 60} minutes.`);
     if ([...label.value].length > 60) problems.push("Use up to 60 characters for the step label.");
     error.textContent = problems.join("\n");
-    const cool = i > 0 && step.target_c < previous;
-    heading.textContent = `${i + 1} · ${cool ? "Cool" : "Heat"}`;
+    const direction = segmentDirection(step, i ? previous : undefined);
+    heading.textContent = `${i + 1} · ${direction}`;
     help.textContent =
       problems.length || !Number.isFinite(previous)
         ? ""
-        : (cool ? "Cool" : "Heat") +
+        : direction +
           " to " +
           degrees(step.target_c) +
           (step.hold_s ? ", then hold " + duration(step.hold_s) : "") +

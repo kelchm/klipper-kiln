@@ -31,6 +31,13 @@ export function button(label, click, cls = "") {
   b.onclick = click;
   return b;
 }
+export function deleteButton(ctx, label, subject, message, remove) {
+  return button(
+    label,
+    () => ctx.confirm("Delete " + subject + "?", message, label, remove),
+    "link remove connected",
+  );
+}
 export function tile(name, info, click) {
   const b = button(el("span", "", bold(name), small(info)), click, "tile");
   b.append(el("span", "chevron", "›"));
@@ -63,9 +70,12 @@ export function select(options, value) {
   node.value = value;
   return node;
 }
+export function segmentDirection(step, previousTarget) {
+  return previousTarget > step.target_c ? "Cool" : "Heat";
+}
 export function steps(plan, cool, current = null, first = 1) {
   const rows = plan.map((step, i) => {
-    const direction = i && plan[i - 1].target_c > step.target_c ? "Cool" : "Heat";
+    const direction = segmentDirection(step, plan[i - 1]?.target_c);
     const info = [
       i + 1 < first ? "Skipped" : "",
       rate(step),
