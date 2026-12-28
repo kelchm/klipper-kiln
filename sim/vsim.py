@@ -32,6 +32,8 @@ KLIPPER = Path(os.environ.get("KLIPPER_DIR", ROOT / ".cache/klipper"))
 CONFIG = HERE / "sim.cfg"
 MOST_LIVES = 12
 LATENCY_S = 0.002  # of a message that had to wait
+POWERED_UP = bytes([0, 0x03, 0xFF] + [0] * 13)  # a MAX31856's registers
+KILN_CS = "gpio8"  # its chip select in sim.cfg
 EPOCH = 1_798_800_000.0  # the wall clock when simulated time is 0
 
 if not (KLIPPER / "klippy/extras/kiln/__init__.py").is_file():
@@ -70,6 +72,7 @@ class World:
         self.heatsink: float | None = None  # instead of the plant's
         self.ssr = 0.0
         self.contactor = False
+        self.ssr_off_at = self.opened_at = 0.0
         self.log: list[tuple[float, str]] = []
         self._events: list[tuple[float, int, Callable[[], None]]] = []
         self._serial = 0
@@ -166,9 +169,7 @@ class Board:
         "config_analog_in",
         "config_buttons",
         "config_neopixel",
-        "config_spi",
         "config_spi_without_cs",
-        "config_thermocouple",
         "spi_set_bus",
     }
     IN_SHUTDOWN: ClassVar = {
@@ -186,7 +187,8 @@ class Board:
         self.world, self.name = world, name
         self.hz = CLOCK_HZ["host" if name == "host" else "f042"]
         self.serial: Any = None
-        self.registers = bytearray([0, 0x03, 0xFF] + [0] * 13)  # MAX31856, as it powers up
+        self.registers = bytearray(POWERED_UP)  # the kiln's MAX31856
+        self.others: dict[str, bytearray] = {}  # by chip select pin. These always read 25 °C
         self.panel = Panel()
         self.life = 0
         self.reset()
@@ -197,7 +199,9 @@ class Board:
         self.configured, self.crc = 0, 0
         self.stopped: str | None = None
         self.pins: dict[int, dict[str, Any]] = {}
-        self.thermocouple: dict[str, Any] = {}
+        self.spi_pins: dict[int, str] = {}  # oid: chip select
+        self.spi_of: dict[int, int] = {}  # a thermocouple's oid: its SPI oid
+        self.thermocouples: dict[int, dict[str, Any]] = {}  # oid: the last query
         self.buttons: dict[int, str] = {}  # position: pin
         self.button_oid: int | None = None
         self.button_state = self.reports = 0
@@ -293,9 +297,13 @@ class Board:
         on = min(1.0, ticks / pin["cycle"] if pin["cycle"] else float(ticks))
         name, world = pin["pin"], self.world
         if self.name == "expander" and name == "PA0":
+            if world.ssr and not on:
+                world.ssr_off_at = world.now
             world.ssr = on
         elif self.name == "expander" and name == "PA1" and bool(on) != world.contactor:
             world.contactor = bool(on)
+            if not on:
+                world.opened_at = world.now
             world.note("contactor closed" if on else "contactor open")
         elif self.name == "menu" and name == "PF1":
             self.panel.notes.append((world.now, round(self.hz / pin["cycle"]) if on else 0))
@@ -352,47 +360,62 @@ class Board:
 
     # ---- spicmds.c, with a MAX31856 or an LCD at the other end
 
+    def do_config_spi(self, p: dict[str, Any]) -> None:
+        self.spi_pins[p["oid"]] = p["pin"]
+
+    def _chip(self, spi_oid: int) -> bytearray:
+        pin = self.spi_pins.get(spi_oid, KILN_CS)
+        if pin == KILN_CS:
+            return self.registers
+        return self.others.setdefault(pin, bytearray(POWERED_UP))
+
     def do_spi_send(self, p: dict[str, Any]) -> None:
         raw = bytes(p["data"])
         if self.name == "menu":
             self.panel.spi(raw)
         elif raw[0] & 0x80:
             first = raw[0] & 0x0F
-            self.registers[first : first + len(raw) - 1] = raw[1:]
+            self._chip(p["oid"])[first : first + len(raw) - 1] = raw[1:]
 
     def do_spi_transfer(self, p: dict[str, Any]) -> None:
         raw = bytes(p["data"])
         first = raw[0] & 0x0F
-        found = bytes(self.registers[first : first + len(raw) - 1])
-        if self.world.tc == "zero":
+        chip = self._chip(p["oid"])
+        found = bytes(chip[first : first + len(raw) - 1])
+        if self.world.tc == "zero" and chip is self.registers:
             found = bytes(len(found))
         self.respond("spi_transfer_response", oid=p["oid"], response=b"\0" + found)
 
     def glitch(self) -> None:
         """A dip in its supply puts the thermocouple chip back to its defaults"""
-        self.registers[:] = bytes([0, 0x03, 0xFF] + [0] * 13)
+        self.registers[:] = POWERED_UP
 
     # ---- thermocouple.c
 
+    def do_config_thermocouple(self, p: dict[str, Any]) -> None:
+        self.spi_of[p["oid"]] = p["spi_oid"]
+
     def do_query_thermocouple(self, p: dict[str, Any]) -> None:
-        self.thermocouple = query = dict(p, bad=0)
+        self.thermocouples[p["oid"]] = query = dict(p, bad=0)
         t = self.time_of(p["clock"])
         self.later(t, lambda: self._read(query, t))
 
     def _read(self, query: dict[str, Any], t: float) -> None:
-        if query is not self.thermocouple:
+        if query is not self.thermocouples[query["oid"]]:
             return
         world, soon = self.world, t + query["rest_ticks"] / self.hz
         self.later(soon, lambda: self._read(query, soon))
-        if world.tc == "silent":
+        chip = self._chip(self.spi_of[query["oid"]])
+        tc = world.tc if chip is self.registers else "ok"
+        if tc == "silent":
             return
-        converting, detecting = self.registers[0] & 0x80, self.registers[0] & 0x30
+        converting, detecting = chip[0] & 0x80, chip[0] & 0x30
         if converting:
-            steps = round(world.thermocouple() * 128)
-            self.registers[12:15] = ((steps << 5) & 0xFFFFFF).to_bytes(3)
-        self.registers[15] = 1 if world.tc == "open" and detecting else 0
-        value, fault = int.from_bytes(self.registers[12:15]), self.registers[15]
-        if world.tc == "zero":
+            steps = round((world.thermocouple() if chip is self.registers else 25.0) * 128)
+            chip[12:15] = ((steps << 5) & 0xFFFFFF).to_bytes(3)
+        chip[15] = 1 if tc == "open" and detecting else 0
+        value, fault = int.from_bytes(chip[12:15]), chip[15]
+        if tc == "zero":
             value = fault = 0
         self.respond(
             "thermocouple_result",

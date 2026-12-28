@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-3.0-only
 //
 // A board for Klipper's own microcontroller code, compiled as an ordinary program (tests only).
 //
@@ -6,8 +6,9 @@
 // src/linux/main.c and src/simulator/timer.c:
 //   Copyright (C) 2017-2021  Kevin O'Connor <kevin@koconnor.net>
 //   Those files may be distributed under the terms of the GNU GPLv3 license.
-// So this file is under the GPL and not under this repository's own licence. It is never part of
-// what runs on the kiln.
+// Modified for klipper-kiln, 2026-12-28.
+// So this file is under the GNU GPL, version 3 only, and not under this repository's own licence.
+// The text is in COPYING.GPLv3. It is never part of what runs on the kiln.
 //
 // Runs Klipper's unmodified sources sched.c/command.c/basecmd.c/gpiocmds.c/
 // spicmds.c/thermocouple.c/adccmds.c as a host process behind a pty, with a
@@ -84,6 +85,7 @@ pin_write(uint8_t pin, uint8_t val)
     if (*st != !!val) {
         *st = !!val;
         if (pin) P->coil_changes++; else P->ssr_changes++;
+        if (!val) { if (pin) P->coil_open_at = now_s(); else P->ssr_off_at = now_s(); }
     }
 }
 static uint8_t pinstate[256];

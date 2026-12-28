@@ -24,6 +24,8 @@ BOARD = ROOT / ".cache/sil/klipper_sil"
 # sim/sil/kiln_plant.h
 WHOLE = ["ssr", "coil", "ssr_changes", "coil_changes", "tc_mode", "ssr_welded", "heatsink_adc"]
 REAL = ["temp", "ambient", "power", "mass", "loss", "tc_last", "tc_noise", "tc_bias"]
+REAL += ["t_last", "mains_on_s", "ssr_off_at", "coil_open_at"]
+SIZE = 32 + 8 * len(REAL)
 FIELDS = {name: ("i", 4 * i) for i, name in enumerate(WHOLE)}
 FIELDS |= {name: ("d", 32 + 8 * i) for i, name in enumerate(REAL)}
 OK, OPEN, RESET, WIRE = 0, 2, 3, 4
@@ -35,9 +37,9 @@ class Bench:
         self.folder = Path(tempfile.mkdtemp(prefix="klipper_host_", dir="/tmp"))
         shutil.copytree(ROOT / "programs", self.folder / "programs")
         shared = self.folder / "plant"
-        shared.write_bytes(bytes(112))
+        shared.write_bytes(bytes(SIZE))
         with shared.open("r+b") as f:
-            self.shared = mmap.mmap(f.fileno(), 112)
+            self.shared = mmap.mmap(f.fileno(), SIZE)
         start = {"heatsink_adc": 3911, "temp": 25.0, "ambient": 25.0, "power": 3550.0}
         for name, value in {**start, "mass": 400.0, "loss": 12.0, "tc_noise": 0.06}.items():
             self[name] = value
@@ -169,6 +171,11 @@ class Bench:
 
     def opens(self, limit_s: float) -> float:
         return self.until(lambda: not self["coil"], limit_s)
+
+    @property
+    def lead(self) -> float:
+        """How long the heat had been off when the contactor opened, by the board's own clock"""
+        return float(self["coil_open_at"] - self["ssr_off_at"])
 
     def heat(self, to: float = 60.0, target: float = 300.0) -> None:
         self.ok("manual", target_c=target)

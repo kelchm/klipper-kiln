@@ -29,8 +29,35 @@ def test_heat_waits_for_the_contactor_and_goes_first(rig: Rig) -> None:
         assert [level for _, level in ssr] == [0, 1, 0]
         assert on - closed >= 1.0
         assert off - stopped < 1.0
-        assert opened - stopped >= 1.0 and opened >= off
+        assert world.opened_at - world.ssr_off_at >= 1.0
+        assert opened - off > 0.95  # as seen here, every 0.02 s
         assert opened - stopped < 1.5
+
+    rig.run(go)
+
+
+@pytest.mark.parametrize("thermocouple", ["ok", "silent"])
+def test_the_ssr_is_off_for_a_second_first(rig: Rig, thermocouple: str) -> None:
+    """Klipper sends SSR commands ahead of time, so it isn't off yet when the stop comes"""
+    world = rig.world
+
+    def go(k: Any) -> None:
+        k.wait(3)
+        for n in range(12):  # anywhere between two readings, two ticks and two refreshes
+            world.tc = "ok"
+            k.wait(2)
+            k.ok("manual", target_c=1000)
+            k.until(lambda: world.ssr, 5, 0.01)
+            k.wait(0.31 * n)
+            world.tc = thermocouple
+            k.wait(0.07)
+            now = world.now
+            k.ok("abort")
+            k.until(lambda: not world.contactor, 2, 0.01)
+            assert world.ssr_off_at >= now
+            assert 1.0 <= world.opened_at - world.ssr_off_at < 1.2
+            k.wait(2)
+        assert k.state == "ready"
 
     rig.run(go)
 

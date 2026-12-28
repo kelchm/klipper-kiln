@@ -4,11 +4,16 @@ and bad readings that don't shut anything down. It needs no change to the firmwa
 Klipper refreshes the SSR command only when a reading arrives, so a bad one can't just be dropped:
 the Expander would shut itself down. The heater gets the last good value again, and the firing core
 gets nothing, so it can count the seconds since the last real one.
+
+A reading that jumped looks good to the chip. The core gets it, and decides. Until the core has
+believed it the heater gets the old value again, or a jump down would mean full power.
 """
 
 import logging
 from importlib import import_module
 from typing import Any
+
+from .core.firing import Limits
 
 driver: Any = import_module("extras.spi_temperature")
 
@@ -36,7 +41,11 @@ NO_ANSWER = "The thermocouple board does not answer"
 
 class KilnMAX31856(driver.MAX31856):  # type: ignore[misc]
     def __init__(self, config: Any) -> None:
-        self.good: tuple[float, float] | None = None  # print time and °C of the last good reading
+        # Print time and °C
+        self.good: tuple[float, float] | None = None  # the last reading without a fault
+        self.fed: tuple[float, float] | None = None  # the last one that the heater got as it was
+        self.believed: tuple[float, float] | None = None  # the last one the core believed
+        self.gaps = 0  # how often there was none for `missing_s` between two that were fed
         self.heard: float | None = None  # print time of the last reading of any kind
         self.taken: tuple[float, float] | None = None
         self.fault: str | None = None
@@ -58,14 +67,24 @@ class KilnMAX31856(driver.MAX31856):  # type: ignore[misc]
     def take(self) -> tuple[float, float] | None:
         """The last good reading, if it came since the last call"""
         good = self.good
-        if good is self.taken or self.mismatches >= 2:
+        if good is self.taken or not self.answers:
             return None
         self.taken = good
         return good
 
+    @property
+    def answers(self) -> bool:
+        """Its settings can be written. If not, its readings mean nothing"""
+        return self.mismatches < 2
+
+    @property
+    def last_good(self) -> float | None:
+        """Print time of the last reading that was good and hadn't jumped"""
+        return max((r[0] for r in (self.fed, self.believed) if r), default=None)
+
     def problem(self, print_time: float) -> str | None:
         silent = self.heard is not None and print_time - self.heard > SILENT_S
-        return NO_ANSWER if silent or self.mismatches >= 2 else self.fault
+        return NO_ANSWER if silent or not self.answers else self.fault
 
     # ---- readings, on the serial thread
 
@@ -93,8 +112,7 @@ class KilnMAX31856(driver.MAX31856):  # type: ignore[misc]
         fault, temp = params["fault"], self.calc_temp(params["value"])
         if not fault and temp:
             self.in_a_row, self.fault = 0, None
-            self.good = at, temp
-            self._callback(at, temp)
+            self._good(at, temp)
             return
         self.in_a_row += 1
         self.bad_readings += 1
@@ -102,8 +120,22 @@ class KilnMAX31856(driver.MAX31856):  # type: ignore[misc]
         self.fault = found[0] if found else ZERO if not fault else f"Thermocouple fault {fault:#x}"
         if self.in_a_row % ASK_AGAIN == 0:
             self.printer.get_reactor().register_async_callback(self._ask_again)
-        if self.good:
-            self._callback(at, self.good[1])
+        self._repeat(at)
+
+    def _good(self, at: float, temp: float) -> None:
+        if self.believed and abs(temp - self.believed[1]) > Limits.jump_c:
+            self.good = at, temp
+            self._repeat(at)
+            return
+        last = self.last_good
+        if last is not None and at - last >= Limits.missing_s:
+            self.gaps += 1  # before `good`, so that whoever sees that sees this too
+        self.fed = self.good = at, temp
+        self._callback(at, temp)
+
+    def _repeat(self, at: float) -> None:
+        if self.fed:
+            self._callback(at, self.fed[1])
 
     def _ask_again(self, eventtime: float) -> None:
         clock = self.mcu.print_time_to_clock(self.mcu.estimated_print_time(eventtime) + 0.1)

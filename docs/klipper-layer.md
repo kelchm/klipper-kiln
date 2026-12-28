@@ -58,8 +58,8 @@ Simulated time leaves out Klipper's serial code and the real firmware. The proce
 | klippy dies | The Expander opens the contactor within 5 s, whether the SSR was on or off |
 | Shutdown or emergency stop | Everything is off at once. It restarts itself after `recover_delay` |
 | A board can't be reached | It tries again at once three times, then after 10, 30 and 60 s, then every minute |
-| `RESTART`, `FIRMWARE_RESTART` | Heat goes off, the contactor opens a second later, the record is closed, then it restarts |
+| `RESTART`, `FIRMWARE_RESTART` | Heat goes off, the contactor opens once the SSR has been off for a second, the record is closed, then it restarts |
 
 The kiln is always off afterwards.
 
-If readings stop arriving altogether, rather than being bad, Klipper no longer refreshes the SSR and the Expander shuts down before our own 5 s are over. The contactor opens sooner, and the firing shows as interrupted instead of as a fault.
+If readings stop arriving altogether, rather than being bad, Klipper no longer refreshes the SSR and the Expander usually shuts down before our own 5 s are over. The contactor then opens sooner, and the firing shows as interrupted instead of as a fault.

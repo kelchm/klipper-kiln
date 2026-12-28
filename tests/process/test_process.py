@@ -71,10 +71,13 @@ def outside(b: Bench) -> None:
         b.gcode("SET_HEATER_TEMPERATURE HEATER=kiln TARGET=900")
     assert b.status("heater_generic kiln")["target"] <= 300
     assert b.status("print_stats")["state"] == "printing"
-    b.gcode("TURN_OFF_HEATERS")
-    b.opens(2)
-    assert b.status()["ended_by"] == "heaters_off"
-    assert b.status("print_stats")["state"] == "standby"
+    for _ in range(3):  # at any moment between two readings
+        b.gcode("TURN_OFF_HEATERS")
+        b.opens(2)
+        assert 1.0 <= b.lead < 1.4
+        assert b.status()["ended_by"] == "heaters_off"
+        assert b.status("print_stats")["state"] == "standby"
+        b.heat()
 
 
 def abort_blocked(b: Bench) -> None:
@@ -88,6 +91,7 @@ def abort_blocked(b: Bench) -> None:
         b.until(lambda: not b["ssr"], 1)  # the heat goes first, then the contactor
         b.opens(2)
         assert time.monotonic() - began < 1.6
+        assert 1.0 <= b.lead < 1.4  # the contacts never switch the load
         assert b.status()["ended_by"] == "web"
 
 

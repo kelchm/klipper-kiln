@@ -1,6 +1,7 @@
 """What survives when Klipper stops, however it stops. The kiln always stays off afterwards."""
 
 import json
+import threading
 from itertools import pairwise
 from typing import Any
 
@@ -263,15 +264,56 @@ def test_fault_file_that_cannot_be_written_is_tried_again(
 
     def fail(k: Any) -> None:
         with monkeypatch.context() as patch:
-            patch.setattr(k.kiln.fault_file, "write", full)
+            patch.setattr(k.kiln.latch.file, "write", full)
             rig.world.tc = "open"
             k.until_state("fault", 10)
             k.wait(15)
-            assert k.kiln.fault_saved is None
+            assert k.kiln.latch.unsaved
         k.wait(15)
         assert (rig.folder / "fault").exists()
 
     rig.firing(fail)
+
+
+def test_a_late_clear_does_not_remove_a_new_fault(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same fault again, while the card is still busy with the clear"""
+
+    def go(k: Any) -> None:
+        file, gate = k.kiln.latch.file, threading.Event()
+        write = file.write
+
+        def slow(fault: Any) -> None:
+            if fault is None:
+                gate.wait(20)
+            write(fault)
+
+        def heat_until_too_hot() -> None:
+            k.ok("manual", target_c=500)
+            rig.world.heatsink = 95
+            k.until_state("fault", 5)
+            rig.world.heatsink = None
+            k.wait(10)
+
+        k.wait(3)
+        heat_until_too_hot()
+        assert (rig.folder / "fault").exists()
+        monkeypatch.setattr(file, "write", slow)
+        rig.world.wait_for_card = False
+        k.ok("clear_fault")
+        heat_until_too_hot()
+        threading.Timer(0.3, gate.set).start()  # while Klipper is going down
+
+    rig.run(go)
+    rig.world.wait_for_card = True
+
+    def after(k: Any) -> None:
+        k.wait(3)
+        assert k.status()["fault"]["code"] == "heatsink"
+        assert k.web("kiln/manual", target_c=100)["error"]["text"] == "Clear the fault first"
+
+    rig.run(after)
 
 
 def test_config_mistake_leaves_nothing_behind(rig: Rig) -> None:

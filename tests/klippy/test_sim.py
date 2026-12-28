@@ -82,6 +82,13 @@ def test_the_web_pages_own_code(simulator: Simulator) -> None:
     assert b"/kiln/" in simulator.get("/")
     with urlopen(simulator.base + "/kiln/records/0001.notes.json") as reply:
         assert reply.status == 204 and reply.headers.get("Content-Length") is None
+        assert reply.headers["Cache-Control"] == "no-cache"
+
+
+def test_every_shutdown_reaches_the_page(simulator: Simulator) -> None:
+    """At 100 times real speed klippy is back in a tenth of a second"""
+    script = [str(HERE / "shutdown.mjs"), simulator.base]
+    subprocess.run(["node", *script], check=True, timeout=60)
 
 
 def test_knob_faults_and_lcd(simulator: Simulator) -> None:

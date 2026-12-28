@@ -13,6 +13,7 @@ from typing import Any
 from .core.firing import FAULTS
 
 Fault = tuple[str, str]  # code, text
+RETRY_S = 10.0
 
 
 class Worker:
@@ -89,3 +90,54 @@ class FaultFile:
             os.fsync(folder)
         finally:
             os.close(folder)
+
+
+class FaultLatch:
+    """Keeps the file the same as the fault. A late job writes the fault as it is by then, not as it
+    was when it was asked for, so an old clear can't remove a new fault."""
+
+    writing = threading.Lock()  # held by whoever writes, also across a restart in this process
+
+    def __init__(self, path: str | Path, worker: Worker, last: "FaultLatch | None" = None) -> None:
+        """`last`: the one from before a restart. If it couldn't save its fault, this one does"""
+        self.file, self.worker = FaultFile(path), worker
+        self.fault = self.file.read()  # as it should be
+        self.saved: tuple[Fault | None] | None = (self.fault,)  # what is in the file, if known
+        self.closed = False
+        self.job: Future[None] | None = None
+        self.retry = 0.0
+        if last and last.unsaved and last.fault:
+            self.fault, self.saved = last.fault, None
+
+    @property
+    def unsaved(self) -> bool:
+        return self.saved != (self.fault,)
+
+    def set(self, fault: Fault | None, now: float) -> None:
+        """Once a second and after every change. Tries again if the card fails"""
+        changed, self.fault = fault != self.fault, fault
+        waiting = self.job is not None and not self.job.done()
+        if changed or (self.unsaved and not waiting and now >= self.retry):
+            self.retry = now + RETRY_S
+            self.job = self.worker.submit(self._save)
+
+    def close(self, timeout: float) -> None:
+        """After the worker's own `close`, whatever that was stuck at. Waits, but not for ever"""
+        if self.unsaved:
+            last = threading.Thread(target=self._save, name="kiln fault", daemon=True)
+            last.start()
+            last.join(timeout)
+        self.closed = True
+        if self.unsaved:
+            logging.error("kiln: the fault file is out of date. It should have: %s", self.fault)
+
+    def _save(self) -> None:
+        with self.writing:
+            while self.unsaved and not self.closed:
+                fault, self.saved = self.fault, None
+                try:
+                    self.file.write(fault)
+                except OSError as e:
+                    logging.error("kiln: can't save the fault: %s", e)
+                    return
+                self.saved = (fault,)

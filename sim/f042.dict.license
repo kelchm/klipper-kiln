@@ -1,4 +1,4 @@
-SPDX-License-Identifier: GPL-3.0-or-later
+SPDX-License-Identifier: GPL-3.0-only
 
-f042.dict is the message dictionary that Klipper's own build generates, here from v0.13.0 for the STM32F042, with firmware/stm32f042f6p6.kconfig.
-Klipper is Copyright (C) 2016-2025 Kevin O'Connor <kevin@koconnor.net> and others, under the GNU GPLv3 license.
+f042.dict is the message dictionary that Klipper's own build generates, here from v0.13.0 for the STM32F042, with firmware/stm32f042f6p6.kconfig. Generated for klipper-kiln, 2026-12-28.
+Klipper is Copyright (C) 2016-2025 Kevin O'Connor <kevin@koconnor.net> and others, under the GNU GPLv3 license. The text is in COPYING.GPLv3.

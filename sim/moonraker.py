@@ -13,6 +13,7 @@ import socket
 import struct
 import time
 from collections.abc import Callable
+from contextlib import suppress
 from typing import Any
 
 Data = dict[str, Any]
@@ -27,6 +28,7 @@ METHODS = {
     "printer.firmware_restart": "gcode/firmware_restart",
 }
 LOOK_S = 0.25  # how often klippy is asked how it is
+SHUTDOWN = "klippy_shutdown"
 
 
 class Gone(Exception):
@@ -72,6 +74,17 @@ class Klippy:
 
     def close(self) -> None:
         self.socket.close()
+
+
+def tell_of_shutdown(printer: Any) -> None:
+    """At 100 times real speed klippy has restarted before anyone asks how it is. So it says it, on
+    the connections it has, in order with everything else"""
+
+    def tell() -> None:
+        for client in list(printer.lookup_object("webhooks").sconn.clients.values()):
+            client.send({"method": SHUTDOWN})
+
+    printer.register_event_handler("klippy:shutdown", tell)
 
 
 class WebSocket:
@@ -174,9 +187,11 @@ class Bridge:
         self.next_look = time.monotonic() + LOOK_S
         try:
             self.klippy = self.klippy or Klippy(self.path)
-            self.klippy.send({"id": 0, "method": "info", "params": {}})
         except Gone:
             self._lost()
+            return
+        with suppress(Gone):  # what it said before it went is still to be read, and then its end
+            self.klippy.send({"id": 0, "method": "info", "params": {}})
 
     def _lost(self) -> None:
         if self.klippy:
@@ -236,6 +251,8 @@ class Bridge:
                 found = self._in_real_time(message["params"])
                 update = [found["status"], found["eventtime"]]
                 self.browser.send({"method": "notify_status_update", "params": update})
+            elif message.get("method") == SHUTDOWN:
+                self._now("shutdown")
             elif message.get("id") == 0:
                 self._now(message["result"]["state"])
             elif message.get("id") in self.waiting:

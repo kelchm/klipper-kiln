@@ -221,13 +221,44 @@ def test_a_bug_in_the_control_loop_is_a_fault(rig: Rig, monkeypatch: pytest.Monk
     def go(k: Any) -> None:
         with monkeypatch.context() as patch:
             patch.setattr(k.kiln, "_publish", broken)
-            k.kiln.power.changed = lambda: None
             k.wait(3)
             assert not rig.world.contactor
         k.wait(2)
         assert k.status()["fault"]["code"] == "internal" and k.state == "ready"
 
     rig.firing(go)
+
+
+@pytest.mark.parametrize("state", ["ramp", "idle"])
+@pytest.mark.parametrize("part", ["sensor.take", "heatsink.get_temp"])
+def test_a_reading_that_raises(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, part: str, state: str
+) -> None:
+    """The second one breaks the status too"""
+
+    def broken(*args: Any) -> None:
+        raise RuntimeError("a bug")
+
+    def go(k: Any) -> None:
+        k.wait(3)
+        before, (owner, name) = k.status(), part.split(".")
+        assert before["state"] == state
+        with monkeypatch.context() as patch:
+            patch.setattr(getattr(k.kiln, owner), name, broken)
+            k.wait(1.2)
+            s = k.status()
+            assert (s["state"], s["fault"]["code"]) == ("fault", "internal")
+            assert s["events"][-1]["event"] == "faulted" and s["change"] > before["change"]
+            assert not s["contactor"] and not rig.world.contactor
+            assert json.loads((rig.folder / "fault").read_text())["code"] == "internal"
+            k.wait(5)
+            assert rig.world.now - k.status()["tick_mono_s"] > 5  # so screens say it is old
+        k.wait(2)
+        assert k.state == "ready" and rig.world.now - k.status()["tick_mono_s"] < 1.1
+
+    (rig.firing if state == "ramp" else rig.run)(go)
+    if state == "ramp":
+        assert rig.named().count("faulted") == 1
 
 
 # ---- the card
@@ -281,20 +312,31 @@ def test_a_late_save_belongs_to_its_own_firing(rig: Rig) -> None:
     rig.run(go)
 
 
-@pytest.mark.parametrize("what", ["stop", "change"])
+@pytest.mark.parametrize("what", ["stop", "off", "front", "fault", "change"])
 def test_a_start_waiting_for_the_card_looks_again(rig: Rig, what: str) -> None:
     replies: list[Any] = []
+    rig.panel = what == "front"
 
     def go(k: Any) -> None:
         k.wait(3)
         card = SlowCard(rig, k)
-        change = k.status()["change"]
+        expect = {} if what == "fault" else {"expect_change": k.status()["change"]}
         k.reactor.register_callback(
-            lambda e: replies.append(k.web("kiln/start", program="bisque_06", expect_change=change))
+            lambda e: replies.append(k.web("kiln/start", program="bisque_06", **expect))
         )
         k.wait(0.2)
         if what == "stop":
             k.ok("abort")
+        elif what == "off":
+            k.gcode("TURN_OFF_HEATERS")
+        elif what == "front":
+            for level in (0, 1):
+                rig.world.boards["menu"].set_pin("PF0", level)
+                k.wait(0.2)
+        elif what == "fault":
+            k.kiln.core.fault("internal", "A bug")
+            k.wait(1)
+            k.ok("clear_fault")
         else:
             k.ok("manual", target_c=100)
             k.ok("skip")
@@ -302,9 +344,10 @@ def test_a_start_waiting_for_the_card_looks_again(rig: Rig, what: str) -> None:
         rig.world.wait_for_card = True
         k.wait(2)
         assert k.status()["program"] is None
+        assert not rig.world.contactor or what == "change"
 
     rig.run(go)
-    assert [r["error"]["code"] for r in replies] == ["refused" if what == "stop" else "stale"]
+    assert [r["error"]["code"] for r in replies] == ["stale" if what == "change" else "refused"]
 
 
 def test_notes_and_deleting(rig: Rig) -> None:

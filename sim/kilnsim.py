@@ -32,7 +32,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from sim import vsim
-from sim.moonraker import Bridge, Gone, Klippy, WebSocket
+from sim.moonraker import Bridge, Gone, Klippy, WebSocket, tell_of_shutdown
 from sim.plant import KILNS
 
 webhooks: Any = import_module("webhooks")
@@ -106,7 +106,7 @@ class Simulator:
         try:
             while not self.stopping:
                 self.set_speed()
-                why, _ = vsim.life(self.world, self.args, lambda k: k.wait(1e12), Reactor)
+                why, _ = vsim.life(self.world, self.args, self.attend, Reactor)
                 gc.collect()
                 if why == "killed":
                     self.world.note("klippy: killed")
@@ -121,6 +121,10 @@ class Simulator:
                     self.pause(1.0)
         finally:
             shutil.rmtree(self.sockets, ignore_errors=True)
+
+    def attend(self, k: vsim.Session) -> None:
+        tell_of_shutdown(k.printer)
+        k.wait(1e12)
 
     def pause(self, seconds: float) -> None:
         """The kiln and the boards go on without klippy"""
@@ -324,6 +328,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def nothing(self) -> None:
         self.send_response(204)
+        self.send_header("Cache-Control", "no-cache")
         self.end_headers()
 
     def do_GET(self) -> None:

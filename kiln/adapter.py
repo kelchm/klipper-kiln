@@ -19,7 +19,7 @@ from typing import Any
 from .commands import BUG, FIRING, LIBRARY, STALE, Failed, Reply, arguments, done, failed
 from .core.firing import FAULT, FAULTS, HEATING, Kiln, Limits, Program, Refused
 from .core.programs import Library, ProgramError, digest
-from .disk import Fault, FaultFile, Worker
+from .disk import Fault, FaultLatch, Worker
 from .panel import KilnPanel
 from .power import Power
 from .records import Recorder, RecordError
@@ -27,7 +27,6 @@ from .sensor import NO_ANSWER, KilnMAX31856
 
 TICK_S = 1.0
 DISK_WAIT_S = 2.5  # the web page gives up after 3
-FAULT_RETRY_S = 10.0
 CONNECT_RETRY_S = (0.0, 0.0, 0.0, 10.0, 30.0, 60.0)  # the last one repeats
 HEATER = "heater_generic kiln"
 RELEASE_FILE = Path(__file__).with_name("RELEASE")  # written when the system is built
@@ -91,7 +90,10 @@ class Controller:
         self.ended_by: str | None = None
         self.last_tick = self.next_tick = 0.0
         self.read_at: float | None = None  # print time of the last reading the core believed
-        self.stops = 0  # how often stop was pressed, even with nothing to stop
+        self.gaps = 0  # the sensor's, at the last tick
+        # How often there was a stop, a fault or TURN_OFF_HEATERS, even with nothing to stop. A
+        # start that was waiting for the card meanwhile doesn't go on
+        self.stops = 0
         self.leaving = False  # Klipper is about to restart
         self.file_digest = ""  # the program file's, as the firing knows it
         self.saving: Future[Program] | None = None
@@ -103,17 +105,14 @@ class Controller:
         last = printer.get_start_args().get("kiln_controller")
         if last:
             last._disconnect()
-        printer.get_start_args()["kiln_controller"] = self
         self.library = Library(programs, self.limits)
-        self.fault_file = FaultFile(fault_file)
-        self.fault_saved: Fault | None = self.fault_file.read()  # what the file says
-        self.fault_job: Future[None] | None = None
-        self.fault_retry = 0.0
-        change = 1 + secrets.randbelow(2**31 - 1)
-        self.core = Kiln(self.limits, change=change, fault=self.fault_saved)
         self.worker = Worker()
+        self.latch = FaultLatch(fault_file, self.worker, last.latch if last else None)
+        change = 1 + secrets.randbelow(2**31 - 1)
+        self.core = Kiln(self.limits, change=change, fault=self.latch.fault)
         self.recorder = Recorder(str(records))
         self.recording = True
+        printer.get_start_args()["kiln_controller"] = self
 
         # Before Klipper's own modules, so that ours are called first and a firing is ended for the
         # right reason. After the recorder, which has to be closed even if the config has a mistake
@@ -131,9 +130,10 @@ class Controller:
         printer.add_object("print_stats", PrintStats(self))
 
         heaters = printer.load_object(config, "heaters")
-        heaters.add_sensor_factory("KILN_MAX31856", self._new_sensor)
+        heaters.add_sensor_factory("KILN_MAX31856", KilnMAX31856)
         heater = printer.load_object(config, HEATER)
-        if not hasattr(self, "sensor"):
+        self.sensor: KilnMAX31856 = heater.sensor  # there may be others of its type
+        if not isinstance(self.sensor, KilnMAX31856):
             raise config.error(f"[{HEATER}] must have sensor_type: KILN_MAX31856")
         if heater.max_temp < self.limits.max_c:
             raise config.error(f"[{HEATER}] max_temp must be at least {self.limits.max_c:.0f}")
@@ -151,10 +151,6 @@ class Controller:
         if config.has_section("kiln_panel"):
             self.panel = KilnPanel(config.getsection("kiln_panel"), self)
             printer.add_object("kiln_panel", self.panel)
-
-    def _new_sensor(self, config: Any) -> KilnMAX31856:
-        self.sensor = KilnMAX31856(config)
-        return self.sensor
 
     @property
     def heating(self) -> bool:
@@ -198,13 +194,9 @@ class Controller:
             return
         self.leaving = True
         self._stop_recording()
+        self.latch.set(self._fault(), self.reactor.monotonic())
         self.worker.close(2.0)
-        fault = self._fault()
-        if fault != self.fault_saved and not self.worker.thread.is_alive():
-            try:
-                self.fault_file.write(fault)
-            except OSError:
-                logging.exception("kiln: can't save the fault")
+        self.latch.close(1.0)
 
     def _stop_recording(self) -> None:
         if self.recording:
@@ -226,15 +218,41 @@ class Controller:
         try:
             self._control(now)
         except Exception:
-            # The status is not renewed either, so every screen will say that it is old
             logging.exception("kiln: control error")
-            self.core.fault("internal", FAULTS["internal"])
-            self.power.apply(0.0, False, at_once=True)
-            self._save_fault(now)
+            self._broken(now)
         self.next_tick += TICK_S
         if self.next_tick <= now:
             self.next_tick = now + TICK_S
         return self.next_tick
+
+    def _broken(self, now: float) -> None:
+        """Heat off and a fault, as far as each part of that still works"""
+        self.core.fault("internal", FAULTS["internal"])
+        try:
+            self.power.apply(0.0, False, at_once=True)
+        except Exception:
+            logging.exception("kiln: contactor")
+            self.printer.invoke_shutdown("The kiln module could not turn the heat off")
+        events = True
+        try:
+            events = self._act(now)
+        except Exception:
+            logging.exception("kiln: events")
+        self.latch.set(self._fault(), now)
+        try:
+            self._publish()
+        except Exception:
+            # `tick_mono_s` stays as it was, so every screen will say that the rest is old
+            logging.exception("kiln: status")
+            self.status = {
+                **self.status,
+                **self.core.status(),
+                "contactor": self.power.closed,
+                "duty": self.power.duty,
+                "events": list(self.events),
+            }
+        if events and self.panel:
+            self.panel.notify()
 
     def _control(self, now: float) -> None:
         temp = self._read(now)
@@ -248,14 +266,29 @@ class Controller:
 
     def _read(self, now: float) -> float | None:
         """Gives the core its reading. Returns it if the core believed it."""
-        reading = self.sensor.take()
-        self.core.tick(now, reading[1] if reading else None, self._heatsink())
-        if self.heating and self.sensor.mismatches >= 2:
-            self.core.fault("no_reading", NO_ANSWER)
-        if reading and self.core.good_t == now:
-            self.read_at = reading[0]
+        core, sensor = self.core, self.sensor
+        reading, before = sensor.take(), self.gaps
+        self.gaps = sensor.gaps
+        late = self.heating and (self.gaps != before or self._silent(now))
+        core.tick(now, reading[1] if reading and not late else None, self._heatsink())
+        if self.heating and not sensor.answers:
+            core.fault("no_reading", NO_ANSWER)
+        elif self.heating and late:
+            code = "jumped" if core.jumped else "no_reading"
+            core.fault(code, FAULTS[code])
+        if reading and core.good_t == now:
+            self.read_at, sensor.believed = reading[0], reading
             return reading[1]
         return None
+
+    def _silent(self, now: float) -> bool:
+        """No good reading for 5 s, by the time it was taken. The core only knows which tick
+        brought it. `gaps` has the ones that are over, which a new reading must not hide."""
+        last = self.sensor.last_good
+        return last is None or self._print_time(now) - last >= self.limits.missing_s
+
+    def _print_time(self, now: float) -> float:
+        return float(self.power.coil.get_mcu().estimated_print_time(now))
 
     def _heatsink(self) -> float | None:
         temp = float(self.heatsink.get_temp(self.reactor.monotonic())[0])
@@ -265,8 +298,11 @@ class Controller:
         """How old the last believed reading is"""
         if self.read_at is None:
             return None
-        print_time = self.power.coil.get_mcu().estimated_print_time(now)
-        return max(0.0, float(print_time) - self.read_at)
+        return max(0.0, self._print_time(now) - self.read_at)
+
+    def _live(self, age: float | None) -> bool:
+        """Is the last believed reading good enough to start on?"""
+        return self.sensor.answers and age is not None and age <= self.limits.valid_s
 
     # ---- after every tick and command
 
@@ -285,24 +321,25 @@ class Controller:
                 self.ended_by = None
             elif event["event"] == "aborted":
                 self.ended_by = event["reason"]
+            elif event["event"] == "faulted":
+                self.stops += 1
         out = self.core.outputs()
         self.power.apply(out.target_c, out.contactor, at_once=self.core.state == FAULT)
         return bool(events)
 
     def _show(self, now: float, events: bool) -> None:
         self._publish()
-        self._save_fault(now)
+        self.latch.set(self._fault(), now)
         if events and self.panel:
             self.panel.notify()
 
     def _publish(self) -> None:
         """A new status every time: Klipper sends what differs from the one it had before"""
         now, core, sensor = self.reactor.monotonic(), self.core.status(), self.sensor
-        mcu = self.power.coil.get_mcu()
         # Nothing has been read, and there is no clock to ask, before Klipper is ready
         age = self._age(now) if self.last_tick else None
-        problem = sensor.problem(mcu.estimated_print_time(now)) if self.last_tick else None
-        valid = age is not None and age <= self.limits.valid_s
+        problem = sensor.problem(self._print_time(now)) if self.last_tick else None
+        valid = self._live(age)
         heatsink, interrupted = self._heatsink(), self.recorder.interrupted()
         if not valid:
             core["actions"] = [a for a in core["actions"] if a not in ("start", "manual")]
@@ -345,26 +382,6 @@ class Controller:
         fault = self.core.status()["fault"]
         return fault["code"], fault["text"]
 
-    def _save_fault(self, now: float) -> None:
-        """Keeps the file the same as the core, trying again if the card fails"""
-        fault = self.status["fault"] and (
-            self.status["fault"]["code"],
-            self.status["fault"]["text"],
-        )
-        if fault == self.fault_saved or self.fault_job or now < self.fault_retry:
-            return
-
-        def finished(eventtime: float) -> None:
-            self.fault_job = None
-            if job.exception():
-                logging.error("kiln: can't save the fault: %s", job.exception())
-                self.fault_retry = self.reactor.monotonic() + FAULT_RETRY_S
-            else:
-                self.fault_saved = fault
-
-        job = self.fault_job = self.worker.submit(lambda: self.fault_file.write(fault))
-        self._when_done(job, finished)
-
     # ---- commands
 
     def abort(self, reason: str = "panel") -> Reply:
@@ -386,6 +403,7 @@ class Controller:
 
     def _turned_off(self) -> None:
         """TURN_OFF_HEATERS, or Mainsail's cooldown button"""
+        self.stops += 1
         if self.heating:
             self.abort("heaters_off")
 
@@ -464,8 +482,7 @@ class Controller:
             raise Refused("Klipper is restarting")
         if self.panel and self.panel.front_down:
             raise Refused("The front stop button is pressed")
-        age = self._age(now)
-        if self.core.state not in (*HEATING, FAULT) and (age is None or age > self.limits.valid_s):
+        if self.core.state not in (*HEATING, FAULT) and not self._live(self._age(now)):
             raise Refused("No thermocouple reading")
         self._follow(now)  # what is left of the last firing goes in its own record
         interrupted = self.recorder.interrupted()

@@ -89,6 +89,131 @@ def test_settings_that_never_stick_are_a_fault(rig: Rig, monkeypatch: pytest.Mon
     rig.firing(go)
 
 
+def test_no_start_on_a_board_that_does_not_answer(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def go(k: Any) -> None:
+        k.wait(3)
+        board = rig.world.boards["host"]
+        monkeypatch.setattr(board, "do_spi_send", lambda p: None)
+        board.registers[2] = 0xFF
+        k.until(lambda: k.kiln.sensor.mismatches >= 2, 8, 0.01)
+        assert k.status()["sensor"]["age_s"] < 3  # the last reading isn't old yet
+        for command in ({"program": "bisque_06"}, {"target_c": 100}):
+            reply = k.web("kiln/start" if "program" in command else "kiln/manual", **command)
+            assert reply["error"]["text"] == "No thermocouple reading"
+        k.wait(2)
+        assert "start" not in k.status()["actions"]
+
+    rig.run(go)
+    assert not rig.world.times("contactor closed")
+
+
+def test_a_second_sensor_does_not_take_its_place(rig: Rig) -> None:
+    rig.extra = """
+[temperature_sensor spare]
+sensor_type: KILN_MAX31856
+sensor_pin: host:gpio7
+spi_bus: spidev0.0
+min_temp: 0
+max_temp: 100
+"""
+
+    def go(k: Any) -> None:
+        assert k.status("temperature_sensor spare")["temperature"] == 25
+        assert k.status()["temp_c"] == pytest.approx(rig.world.plant.thermocouple, abs=2)
+        assert k.kiln.sensor is k.kiln.power.heater.sensor
+        now = rig.world.now
+        rig.world.tc = "open"
+        k.until_state("fault", 10, 0.1)
+        assert k.status()["fault"]["code"] == "no_reading"
+        k.wait(0.2)
+        assert rig.world.times("open")[0] - now < 7
+        assert k.status("temperature_sensor spare")["temperature"] == 25
+
+    rig.heat(100)
+    rig.firing(go)
+
+
+def cooling(rig: Rig, k: Any) -> None:
+    """In a segment that goes down, with the kiln above the setpoint and so no heat"""
+    segments = [{"rate_c_per_h": None, "target_c": t} for t in (900, 500)]
+    k.wait(3)
+    k.ok("program_save", program={"format": 1, "id": "down", "name": "Down", "segments": segments})
+    k.ok("start", program="down", segment=2)
+    k.wait(10)
+    assert k.status()["cooling_ramp"] and rig.world.contactor and not rig.world.ssr
+
+
+def test_a_jump_down_never_turns_the_heat_on(rig: Rig) -> None:
+    rig.heat(900)
+
+    def go(k: Any) -> None:
+        cooling(rig, k)
+        now = rig.world.now
+        rig.world.tc_offset = -150.0
+        while k.status()["state"] == "ramp":
+            assert not rig.world.ssr and not k.status()["duty"] and k.state == "ready"
+            assert rig.world.now - now < 7
+            k.wait(0.02)
+        assert k.status()["fault"]["code"] == "jumped" and rig.world.now - now > 4.6
+        k.wait(1)
+        assert not rig.world.contactor and not rig.world.ssr
+        k.wait(6)  # with no heat on, it is believed in the end
+        k.ok("clear_fault")
+        assert k.status()["temp_c"] == pytest.approx(rig.world.plant.thermocouple - 150, abs=5)
+        k.ok("manual", target_c=1000)
+        k.wait(5)
+        assert rig.world.ssr
+
+    rig.run(go)
+
+
+def test_a_short_jump_is_ignored(rig: Rig) -> None:
+    rig.heat(900)
+
+    def go(k: Any) -> None:
+        cooling(rig, k)
+        rig.world.tc_offset = -150.0
+        for _ in range(300):
+            assert not rig.world.ssr
+            k.wait(0.01)
+        rig.world.tc_offset = 0.0
+        k.wait(10)
+        assert k.status()["state"] == "ramp" and k.status()["sensor"]["valid"]
+
+    rig.run(go)
+
+
+@pytest.mark.parametrize("gap", [4.8, 5.7])
+def test_the_five_seconds_run_from_when_a_reading_was_taken(rig: Rig, gap: float) -> None:
+    """Not from the tick after it, which can be most of a second later"""
+
+    def go(k: Any) -> None:
+        sensor = k.kiln.sensor
+
+        def next_good() -> float:
+            last = sensor.good
+            k.until(lambda: sensor.good is not last, 6, 0.005)
+            return float(sensor.good[0])
+
+        last = next_good()
+        while not 0.75 < k.kiln.next_tick - rig.world.now < 0.95:
+            last = next_good()
+        rig.world.tc = "open"
+        k.wait(gap - 0.15)
+        assert k.status()["state"] == "ramp"  # no tick has seen 5 s yet
+        rig.world.tc = "ok"
+        assert next_good() - last == pytest.approx(gap, abs=0.01)
+        k.wait(1)
+        if gap < 5:
+            assert k.status()["state"] == "ramp"
+        else:
+            assert k.status()["fault"]["code"] == "no_reading" and not rig.world.contactor
+
+    rig.firing(go)
+
+
 def test_below_freezing(rig: Rig) -> None:
     rig.world = rig.vsim.World(temp=-12.0)
     rig.world.plant.ambient = -12.0

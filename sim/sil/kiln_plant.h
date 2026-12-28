@@ -6,4 +6,5 @@ struct plant {
     volatile int32_t tc_mode, ssr_welded, heatsink_adc, pad;
     volatile double temp, ambient, power, mass, loss;
     volatile double tc_last, tc_noise, tc_bias, t_last, mains_on_s;
+    volatile double ssr_off_at, coil_open_at; // seconds, on the clock of now_s()
 };
