@@ -37,26 +37,44 @@ writeShellApplication {
       *) unknown "Klippy is in state ''${klippy:-(none)}" ;;
     esac
 
-    # Klippy answers {} for an object it doesn't have, so this covers both the
-    # macros (_KILN_STATE) and the later Python module (kiln).
+    # Klippy answers {} for an object it doesn't have. Whichever of the macros
+    # (_KILN_STATE) and the later Python module (kiln, see docs/contract.md) is
+    # there must prove heat off with every value it owes. Any sign of heat wins.
     status=$(get '/printer/objects/query?gcode_macro%20_KILN_STATE&kiln&heater_generic%20kiln&output_pin%20contactor_coil') \
       || unknown "the kiln status query failed"
     verdict=$(jq -r '
-      .result.status as $s
-      | $s["gcode_macro _KILN_STATE"].state as $macro
-      | $s.kiln.state as $module
-      | [$macro, $module | select(. != null)] as $states
-      | {
-          target: $s["heater_generic kiln"].target,
-          power: $s["heater_generic kiln"].power,
-          contactor: $s["output_pin contactor_coil"].value
-        } as $outputs
-      | "state=\($states | join("/")) \($outputs | to_entries | map("\(.key)=\(.value)") | join(" "))" as $detail
-      | if any($states[]; IN("firing", "holding", "ramp", "hold"))
-          or any($outputs[]; . != null and . != 0)
+      def num: type == "number" and (isnan or isinfinite | not);
+      def heating: num and . != 0;
+      def resting: IN("idle", "cooling", "complete", "fault");
+      .result.eventtime as $now
+      | (.result.status // {}) as $s
+      | ($s["gcode_macro _KILN_STATE"] // {}) as $macro
+      | ($s.kiln // {}) as $module
+      | [
+          $s["heater_generic kiln"].target,
+          $s["heater_generic kiln"].power,
+          $s["output_pin contactor_coil"].value
+        ] as $outputs
+      | (if $module.tick_mono_s | num and ($now | num) then $now - $module.tick_mono_s else null end) as $age
+      | ([
+          "macro=\($macro.state) target=\($outputs[0]) power=\($outputs[1]) contactor=\($outputs[2])",
+          if $module != {} then "module=\($module.state) contactor=\($module.contactor) duty=\($module.duty) tick_age=\($age)" else empty end
+        ] | join(" ")) as $detail
+      | if ($macro.state | IN("firing", "holding"))
+          or any($outputs[]; heating)
+          or ($module.state | IN("ramp", "hold"))
+          or $module.contactor == true
+          or ($module.duty | heating)
         then "on \($detail)"
-        elif ($states | length) > 0
-          and all($states[]; IN("idle", "cooling", "complete", "fault"))
+        elif ($now | num)
+          and ($macro != {} or $module != {})
+          and ($macro == {} or (($macro.state | resting) and all($outputs[]; . == 0)))
+          and ($module == {} or (
+            ($module.state | resting)
+            and $module.contactor == false
+            and $module.duty == 0
+            # A module that has stopped ticking keeps showing its last values.
+            and $age != null and $age >= -5 and $age <= 10))
         then "off \($detail)"
         else "unknown \($detail)"
         end

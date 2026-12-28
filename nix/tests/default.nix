@@ -11,11 +11,13 @@ in
   heat-check = pkgs.callPackage ./heat-check.nix { };
   wifi-recovery = pkgs.callPackage ./wifi-recovery.nix { };
   deploy = pkgs.callPackage ./deploy.nix { };
+  firewall = pkgs.callPackage ./firewall.nix { inherit kiln; };
   macro-config = pkgs.callPackage ./macro-config.nix {
     inherit klipper;
     hostMcu = pkgs.callPackage ../packages/klipper-mcu.nix { inherit klipper; };
     printerCfg = kiln.config.kiln.klipperConfig;
   };
+  deploy-vm = import ./deploy-vm.nix { inherit pkgs sops-nix; };
   vm = import ./vm.nix {
     inherit pkgs sops-nix secrets;
     klippy = klipper;

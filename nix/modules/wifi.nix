@@ -1,5 +1,5 @@
 # Known networks only, all of them in the encrypted secrets. The supplicant setup
-# follows kelchm/rpi-nixos@bf5c9a4 hosts/streamer-basement-workbench.
+# follows kelchm/rpi-nixos@bf5c9a4.
 { config, lib, ... }:
 lib.mkIf (config.kiln.secretsFile != null) {
   sops.secrets.wifi-networks = { };

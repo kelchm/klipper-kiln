@@ -31,23 +31,21 @@ let
 
     server = http.server.HTTPServer(("127.0.0.1", 7125), Moonraker)
 
-    def run(name, want, unit="active", klippy="ready", raw=None, info=None, **status):
-        objects = {"gcode_macro _KILN_STATE": {}, "kiln": {},
-                   "heater_generic kiln": {"target": 0.0, "power": 0.0},
-                   "output_pin contactor_coil": {"value": 0.0}}
-        if "macro" in status:
-            objects["gcode_macro _KILN_STATE"] = {"state": status["macro"]}
-        if "module" in status:
-            objects["kiln"] = {"state": status["module"]}
-        if "target" in status:
-            objects["heater_generic kiln"]["target"] = status["target"]
-        if "power" in status:
-            objects["heater_generic kiln"]["power"] = status["power"]
-        if "contactor" in status:
-            objects["output_pin contactor_coil"]["value"] = status["contactor"]
+    NOW = 5000.0
+    # What each object reports with everything off.
+    HEATER = {"target": 0.0, "power": 0.0}
+    COIL = {"value": 0.0}
+    MODULE = {"state": "idle", "contactor": False, "duty": 0, "tick_mono_s": NOW - 0.5}
+
+    # `macro` is a state name; `module`, `heater` and `coil` are whole objects.
+    def run(name, want, unit="active", klippy="ready", raw=None, info=None, no_status=False,
+            now=NOW, macro=None, module={}, heater=HEATER, coil=COIL):
+        objects = {"gcode_macro _KILN_STATE": {} if macro is None else {"state": macro},
+                   "kiln": module, "heater_generic kiln": heater,
+                   "output_pin contactor_coil": coil}
         reply["info"] = info or (klippy and json.dumps({"result": {"state": klippy}}))
-        reply["status"] = raw if raw is not None else json.dumps({"result": {"status": objects}})
-        if status.get("no_status"):
+        reply["status"] = raw if raw is not None else json.dumps({"result": {"eventtime": now, "status": objects}})
+        if no_status:
             reply["status"] = None
         open("unit-state", "w").write(unit + "\n")
         got = subprocess.run(["kiln-heat-check"], capture_output=True, text=True)
@@ -76,17 +74,52 @@ let
     for s in ["firing", "holding"]:
         run("macro " + s, ON, macro=s)
     # The macros keep the contactor closed while cooling.
-    run("macro cooling", ON, macro="cooling", contactor=1.0)
+    run("macro cooling", ON, macro="cooling", coil={"value": 1.0})
     run("macro unheard of", UNKNOWN, macro="melting")
+    run("macro cooling, contactor open", OFF, macro="cooling")
+    run("macro idle, heater set", ON, macro="idle", heater=HEATER | {"target": 80.0})
+    run("macro idle, heater powered", ON, macro="idle", heater=HEATER | {"power": 0.2})
+    run("macro idle, contactor closed", ON, macro="idle", coil={"value": 1.0})
+    run("no kiln state, contactor closed", ON, coil={"value": 1.0})
+    run("macro cooling, contactor missing", UNKNOWN, macro="cooling", coil={})
+    run("macro idle, all outputs missing", UNKNOWN, macro="idle", heater={}, coil={})
+    run("macro idle, target missing", UNKNOWN, macro="idle", heater={"power": 0.0})
+    run("macro idle, power missing", UNKNOWN, macro="idle", heater={"target": 0.0})
+    run("macro idle, contactor is text", UNKNOWN, macro="idle", coil={"value": "0"})
+    run("macro idle, power is NaN", UNKNOWN, macro="idle", heater=HEATER | {"power": float("nan")})
+    run("macro state is a number", UNKNOWN, macro=0)
+    run("macro idle, no eventtime", UNKNOWN, macro="idle", now=None)
+    run("macro firing, outputs missing", ON, macro="firing", heater={}, coil={})
+
+    # The module needs neither of the macros' outputs.
+    def module(name, want, change={}, without=None, **kw):
+        status = {k: v for k, v in (MODULE | change).items() if k != without}
+        run("module " + name, want, module=status, heater={}, coil={}, **kw)
+
     for s in ["idle", "cooling", "complete", "fault"]:
-        run("module " + s, OFF, module=s)
+        module(s, OFF, {"state": s})
     for s in ["ramp", "hold"]:
-        run("module " + s, ON, module=s)
-    run("module unheard of", UNKNOWN, module="paused")
-    run("idle but heater set", ON, macro="idle", target=80.0)
-    run("idle but heater powered", ON, macro="idle", power=0.2)
-    run("idle but contactor closed", ON, macro="idle", contactor=1.0)
-    run("macro idle, module ramp", ON, macro="idle", module="ramp")
+        module(s, ON, {"state": s})
+    module("unheard of", UNKNOWN, {"state": "paused"})
+    module("cooling with power", ON, {"state": "cooling", "contactor": True, "duty": 0.5})
+    module("idle, contactor closed", ON, {"contactor": True})
+    module("idle, duty not 0", ON, {"duty": 0.5})
+    for key in MODULE:
+        module(f"without {key}", UNKNOWN, without=key)
+        module(f"with {key} null", UNKNOWN, {key: None})
+        module(f"with {key} as text", UNKNOWN, {key: "0"})
+    module("tick 9 s old", OFF, {"tick_mono_s": NOW - 9})
+    module("tick 11 s old", UNKNOWN, {"tick_mono_s": NOW - 11})
+    module("tick from the future", UNKNOWN, {"tick_mono_s": NOW + 6})
+    module("no eventtime", UNKNOWN, now=None)
+    module("ramp with a stale tick", ON, {"state": "ramp", "tick_mono_s": 0})
+
+    # Both present: either can say on, and off takes both.
+    run("both idle", OFF, macro="idle", module=MODULE)
+    run("macro idle, module ramp", ON, macro="idle", module=MODULE | {"state": "ramp"})
+    run("macro firing, module idle", ON, macro="firing", module=MODULE)
+    run("macro idle, module stale", UNKNOWN, macro="idle", module=MODULE | {"tick_mono_s": 0})
+    run("module idle, macro without outputs", UNKNOWN, macro="idle", module=MODULE, heater={}, coil={})
   '';
 in
 runCommand "kiln-heat-check-test"

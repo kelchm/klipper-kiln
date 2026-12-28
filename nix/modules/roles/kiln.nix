@@ -14,6 +14,11 @@ let
   stateDir = "/var/lib/kiln";
   # kiln.cfg names this path in [mcu host].
   hostMcuTty = "/tmp/klipper_host_mcu";
+  # Whether a set of firewall rules lets the web page through.
+  opensWeb =
+    rules:
+    lib.elem 80 rules.allowedTCPPorts
+    || lib.any (range: range.from <= 80 && 80 <= range.to) rules.allowedTCPPortRanges;
 in
 {
   options.kiln = {
@@ -191,8 +196,9 @@ in
       };
     };
 
-    # The web page exists on NetBird only. nginx cannot bind to that address: it
-    # is unknown until enrollment, and nginx must start without a network.
+    # The web page exists on NetBird only, and this firewall is all that keeps it
+    # there: nginx listens on every interface. It cannot bind to NetBird's address,
+    # which is unknown until enrollment, and it must start without a network.
     networking.firewall.enable = true;
     networking.firewall.interfaces.${cfg.web.interface}.allowedTCPPorts = [ 80 ];
 
@@ -223,7 +229,14 @@ in
         message = "The kiln's services must not wait for the network.";
       }
       {
-        assertion = !lib.elem 80 config.networking.firewall.allowedTCPPorts;
+        assertion =
+          let
+            firewall = config.networking.firewall;
+          in
+          firewall.enable
+          # "default" holds the rules for every interface.
+          && lib.attrNames (lib.filterAttrs (_: opensWeb) firewall.allInterfaces) == [ cfg.web.interface ]
+          && lib.subtractLists [ "lo" cfg.web.interface ] firewall.trustedInterfaces == [ ];
         message = "The web page has no login. Open port 80 on kiln.web.interface only.";
       }
     ];

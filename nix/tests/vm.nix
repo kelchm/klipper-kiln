@@ -19,18 +19,7 @@ let
       sed -i "s|^sensor_type: temperature_host|&\nsensor_path: $out/cpu-temperature|" $out/sensors.cfg
     '';
 
-  # Klippy with only the Linux MCU, which it can fully connect to here.
-  hostOnlyCfg = pkgs.writeText "host-only.cfg" ''
-    [mcu]
-    serial: /tmp/klipper_host_mcu
-    [printer]
-    kinematics: none
-    max_velocity: 1
-    max_accel: 1
-    [gcode_macro _KILN_STATE]
-    variable_state: 'idle'
-    gcode:
-  '';
+  hostOnlyCfg = pkgs.callPackage ./host-only.nix { };
   setFiring = pkgs.writeText "set-firing.json" (
     builtins.toJSON {
       script = "SET_GCODE_VARIABLE MACRO=_KILN_STATE VARIABLE=state VALUE='\"firing\"'";
@@ -53,6 +42,7 @@ pkgs.testers.runNixOSTest {
         ../modules/roles/kiln.nix
       ];
       networking.hostName = "kiln";
+      services.udev.extraRules = ''SUBSYSTEM=="gpio", KERNEL=="gpiochip*", GROUP="gpio", MODE="0660"'';
       virtualisation.vlans = [
         1
         2
@@ -140,6 +130,11 @@ pkgs.testers.runNixOSTest {
         client.fail("curl -s -m 5 http://192.168.2.2:7125/server/info")
         for ip in ["192.168.1.2", "100.64.0.1"]:
             client.succeed(f"nc -z -w 5 {ip} 22")
+
+    with subtest("the firewall opens port 80 on NetBird's interface alone"):
+        rules = kiln.succeed("iptables -S; ip6tables -S").splitlines()
+        web = [r for r in rules if "--dport 80 " in r]
+        assert len(web) == 2 and all("-i eth2 " in r for r in web), web
 
     with subtest("API through nginx"):
         client.wait_until_succeeds("curl -sf -m 5 http://100.64.0.1/server/info", timeout=60)
