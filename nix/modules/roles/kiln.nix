@@ -9,11 +9,26 @@
 }:
 let
   cfg = config.kiln;
+  useModule = cfg.controller == "module";
   klipperPackage = pkgs.callPackage ../../packages/klipper.nix { } { extras = cfg.klippyExtras; };
   hostMcu = pkgs.callPackage ../../packages/klipper-mcu.nix { klipper = klipperPackage; };
   stateDir = "/var/lib/kiln";
   # kiln.cfg names this path in [mcu host].
   hostMcuTty = "/tmp/klipper_host_mcu";
+  macroConfig = pkgs.callPackage ../../packages/macro-config.nix {
+    source = ../../../config;
+    gcodesDir = "${stateDir}/gcodes";
+  };
+  moduleConfig = pkgs.callPackage ../../packages/module-config.nix { inherit stateDir hostMcuTty; };
+  # Store paths of their own, so that nginx's ETags change only with the files.
+  webPage = builtins.path {
+    name = "kiln-web";
+    path = ../../../web;
+  };
+  starterPrograms = builtins.path {
+    name = "kiln-starter-programs";
+    path = ../../../programs;
+  };
   # Whether a set of firewall rules lets the web page through.
   opensWeb =
     rules:
@@ -22,21 +37,32 @@ let
 in
 {
   options.kiln = {
+    controller = lib.mkOption {
+      type = lib.types.enum [
+        "macros"
+        "module"
+      ];
+      default = "macros";
+      description = ''
+        What runs the firings: today's macros from `config/`, or the Python
+        module from `kiln/` with its panel, web page and firing records.
+      '';
+    };
+    release = lib.mkOption {
+      type = lib.types.str;
+      default = "dev";
+      description = "The version the Python module shows and writes in its records.";
+    };
     klipperConfig = lib.mkOption {
       type = lib.types.path;
-      default = "${
-        pkgs.callPackage ../../packages/macro-config.nix {
-          source = ../../../config;
-          gcodesDir = "${stateDir}/gcodes";
-        }
-      }/printer.cfg";
-      defaultText = lib.literalMD "today's macros, from `config/`";
-      description = "Klipper's main config file. The Python kiln module replaces the macros by setting this and `klippyExtras`.";
+      default = "${if useModule then moduleConfig else macroConfig}/printer.cfg";
+      defaultText = lib.literalMD "the config of `kiln.controller`";
+      description = "Klipper's main config file.";
     };
     klippyExtras = lib.mkOption {
       type = lib.types.attrsOf lib.types.path;
       default = { };
-      example = lib.literalExpression ''{ "kiln.py" = ./klippy/kiln.py; }'';
+      example = lib.literalExpression ''{ "extra.py" = ./klippy/extra.py; }'';
       description = "Files or directories to add to klippy/extras when Klipper is built.";
     };
     web = {
@@ -65,6 +91,13 @@ in
   };
 
   config = {
+    kiln.klippyExtras = lib.mkIf useModule {
+      kiln = pkgs.callPackage ../../packages/kiln-module.nix {
+        source = ../../../kiln;
+        inherit (cfg) release;
+      };
+    };
+
     # One service account, as on the Raspberry Pi OS install: Moonraker manages
     # the files Klippy reads.
     users.groups.klipper = { };
@@ -87,8 +120,42 @@ in
         "/gcodes"
         "/logs"
       ]
+      ++ lib.optionals useModule [
+        "d ${stateDir}/programs 0755 klipper klipper - -"
+        # New files take the folder's group, so nginx can read the records.
+        "d ${stateDir}/records 2750 klipper ${config.services.nginx.group} - -"
+        # Mainsail edits what is under config/.
+        "L ${stateDir}/config/programs - - - - ${stateDir}/programs"
+      ]
       # Or the periodic /tmp cleanup removes the MCU's link after ten days.
       ++ [ "x ${hostMcuTty}" ];
+
+    # The programs are the owner's to change, so only missing ones are copied. One
+    # that was deleted leaves <id>.json.deleted behind, and must not come back.
+    # A separate unit, so that a full or stuck card can't keep Klipper from starting.
+    systemd.services.kiln-starter-programs = lib.mkIf useModule {
+      description = "Copy the starter programs the kiln doesn't have";
+      wantedBy = [ "klipper.service" ];
+      before = [ "klipper.service" ];
+      serviceConfig = {
+        Type = "oneshot";
+        User = "klipper";
+        Group = "klipper";
+        TimeoutStartSec = 30;
+      };
+      script = ''
+        cd ${stateDir}/programs
+        for file in ${starterPrograms}/*.json; do
+          name=''${file##*/}
+          if [ -e "$name" ] || [ -e "$name.deleted" ]; then continue; fi
+          # In one step, or a power cut could leave half a program for good.
+          cp --no-preserve=all "$file" "$name.new"
+          sync "$name.new"
+          mv "$name.new" "$name"
+          echo "copied $name"
+        done
+      '';
+    };
 
     systemd.services.klipper-mcu = {
       description = "Klipper Linux-process MCU (thermocouple SPI)";
@@ -176,6 +243,32 @@ in
           client_max_body_size 50m;
           if ($kiln_foreign_origin) { return 403; }
         '';
+        locations = lib.mkIf useModule {
+          "= /kiln".return = "301 /kiln/";
+          "/kiln/" = {
+            alias = "${webPage}/";
+            index = "index.html";
+            extraConfig = "add_header Cache-Control no-cache;";
+          };
+          "= /kiln/index.html" = {
+            alias = "${webPage}/index.html";
+            extraConfig = "add_header Cache-Control no-store;";
+          };
+          # Plain files, so the logbook works with Klipper and Moonraker down.
+          "/kiln/records/" = {
+            alias = "${stateDir}/records/";
+            extraConfig = ''
+              add_header Cache-Control no-cache always;
+              types {
+                application/json json;
+                application/jsonl jsonl;
+              }
+              gzip on;
+              gzip_types application/json application/jsonl;
+              gzip_vary on;
+            '';
+          };
+        };
       };
     };
     services.nginx = {
