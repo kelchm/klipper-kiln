@@ -31,8 +31,25 @@ Use it to judge behaviour and screens, not finish times: nothing above 872 °C h
 | `mise run check` | Everything except the process tests. Those that need Klipper are skipped without it, except in CI |
 | `mise run test-klippy` | Klipper's host code in simulated time: full firings, faults, restarts, every contract command, the panel, the simulator |
 | `mise run test-process` | Ten scenarios with a real klippy process and Klipper's compiled microcontroller code, in real time |
+| `mise run soak` | Random firings, faults and kills for as long as you like. Not part of `check`. See below |
 
 Simulated time leaves out Klipper's serial code and the real firmware. The process tests are there for those.
+
+### Soak
+
+```sh
+mise run soak -- --minutes 180 --workers 2            # both phases, equal time for each
+mise run soak -- --phase core --seeds 1000..1099      # these seeds, however long they take
+mise run soak -- --phase klippy --seed 8              # one again, with everything that happened
+```
+
+A seed is one scenario and always the same one, so every failure comes with the command that repeats it. It stays the same only until [`sim/soak/`](../sim/soak/) or what it tests changes. `core` runs the firing core and the recorder with the simulated kiln. `klippy` runs the whole module in Klipper's host code and kills it with the SSR on, off, or with a fault not cleared.
+
+`--minutes` and `--duration` say when the last scenario may start. One that is still running 30 s after that, or 330 s after its own start, is killed from outside and counts as a failure, so a run always ends.
+
+`klippy` checks the whole status against the contract each time it is published. `core` does so whenever the state, segment, fault, actions or an event changes, and once a simulated minute: every second would take twice as long. What may never happen, such as heat outside a firing, is checked every second in both.
+
+Any fault needs a cause: either something the scenario broke, or one of the known trips with nothing broken, which the summary counts separately and which don't fail a run. `run_time` also has to come at the firing's limit. Those are `_known` in [`sim/soak/shared.py`](../sim/soak/shared.py).
 
 ## Config
 

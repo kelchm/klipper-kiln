@@ -51,6 +51,11 @@ description = "Run the kiln on this computer: front panel, web page and Klipper 
 depends = ["klipper"]
 run = "uv run --no-sync python -m sim.kilnsim"
 
+[tasks.soak]
+description = "Fire at random for as long as you like. Not part of `check`: `mise run soak -- --help`"
+depends = ["klipper"]
+run = "uv run --no-sync python -m sim.soak"
+
 [tasks.check]
 description = "Everything CI runs"
 depends = ["lint", "typecheck", "test"]
