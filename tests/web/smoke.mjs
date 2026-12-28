@@ -176,6 +176,13 @@ try {
       await click("Cancel");
     }
   }
+  // Closing the record after cooling leaves the idle controller's change counter alone.
+  await mode("mode=recording");
+  await visible("Firing 0004");
+  await visible("open · — peak");
+  await mode("mode=closed");
+  await visible("finished · 200°F peak");
+  await mode("mode=normal");
   await size(390);
   await click("Dismiss");
   await click("Choose a program");
