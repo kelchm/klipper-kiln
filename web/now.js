@@ -236,8 +236,9 @@ export function nowView(root, controls, go) {
           );
     } else {
       key = null;
-      if (history !== k.boot_id + ":" + k.change) {
-        history = k.boot_id + ":" + k.change;
+      const historyKey = [k.boot_id, k.change, k.record.id].join(":");
+      if (history !== historyKey) {
+        history = historyKey;
         lastPanel = card(el("h2", "", "Last firing"));
         const panel = lastPanel;
         readFile("index.json")

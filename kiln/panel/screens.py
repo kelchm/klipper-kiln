@@ -1,5 +1,6 @@
 """128x64 views over immutable contract snapshots. No clock or hardware access."""
 
+from ..core.firing import fahrenheit
 from .bitmap import Bitmap, fit, width
 from .menu import (
     CHANGES,
@@ -8,7 +9,6 @@ from .menu import (
     Model,
     Programs,
     choices,
-    fahrenheit,
     fault_id,
     program,
     reading,
@@ -41,6 +41,10 @@ def duration(seconds: int) -> str:
     if h:
         return f"{h}h {m:02}m"
     return f"{m}m {s:02}s" if s else f"{m} min"
+
+
+def estimate(seconds: float) -> str:
+    return f"~{round(seconds / 3600)}h" if seconds >= 3600 else f"~{round(seconds / 60)}m"
 
 
 def name(p: Data) -> str:
@@ -88,8 +92,7 @@ def schedule(b: Bitmap, s: Data, plot: bool) -> str:
         c = target
     low = min(p[1] for p in points)
     high = max(p[1] for p in points)
-    remaining = t - cursor[0]
-    eta = f"~{round(remaining / 3600)}h" if remaining >= 3600 else f"~{round(remaining / 60)}m"
+    eta = estimate(t - cursor[0])
     if not plot or not t or high == low:
         return eta
 
@@ -149,7 +152,7 @@ class Screen(Bitmap):
                 self.rect(0, y, 128, 12)
             self.pair(y + 2, label, value, active)
 
-    def firing(self, s: Data, c: float | None, layout: str) -> None:
+    def firing(self, s: Data, c: float | None, compact: bool) -> None:
         sp = s["setpoint_c"]
         gap = (sp - c) * 1.8 if c is not None else None
         hold = s["state"] == "hold"
@@ -171,7 +174,6 @@ class Screen(Bitmap):
             phase = "Levelled off"
             detail = "<" + target
         warn = s["waiting"] or level or lag or s["heatsink_warn"] or c is None
-        compact = layout == "compact"
         secondary = schedule(self, s, not compact)
         if s["paused"]:
             phase, detail = "PAUSED", "Auto " + duration(s["pause_left_s"])
@@ -219,7 +221,7 @@ class Screen(Bitmap):
             self.rect(116, y - 2, 12, 11, self.blink)
             self.text(122, y, "!!", align="center", inverse=self.blink)
 
-    def status(self, s: Data, m: Model, c: float | None, layout: str, flash: bool) -> None:
+    def status(self, s: Data, m: Model, c: float | None, flash: bool) -> None:
         actual = temp(c)
         state = s["state"]
         if s["fault"]:
@@ -252,7 +254,7 @@ class Screen(Bitmap):
             rows.append(("Elapsed", duration((old or s)["elapsed_s"])))
             self.form(name(old or s), "Stopped" if old else state.title(), rows, "Heat off")
         elif state in ("ramp", "hold"):
-            self.firing(s, c, layout)
+            self.firing(s, c, compact=m.page != 1)
         elif state == "idle":
             self.card(
                 "Ready" if c is not None else "No reading",
@@ -303,9 +305,7 @@ class Screen(Bitmap):
         if m.view == "programs":
             titles = labels(programs)
             for p in programs:
-                t = p["nominal_s"]
-                eta = f"~{round(t / 3600)}h" if t >= 3600 else f"~{round(t / 60)}m"
-                options["p:" + p["id"]] = (titles[p["id"]], eta)
+                options["p:" + p["id"]] = (titles[p["id"]], estimate(p["nominal_s"]))
         if m.view == "changes":
             options["adjust_target"] = ("Change target", temp(segment(s)["target_c"]))
             options["adjust_hold"] = ("Change hold", "+/- min")
@@ -462,7 +462,6 @@ class Screen(Bitmap):
         m: Model | None = None,
         programs: Programs = (),
         *,
-        layout: str | None = None,
         flash: bool = False,
     ) -> None:
         m = m or Model()
@@ -481,7 +480,7 @@ class Screen(Bitmap):
         if m.view == "status" or (
             fault and m.view not in ("clear_fault", "diagnostics", "message")
         ):
-            self.status(s, m, c, layout or ("full" if m.page == 1 else "compact"), flash)
+            self.status(s, m, c, flash)
         elif m.view == "message":
             lines = []
             text = m.message

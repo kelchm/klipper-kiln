@@ -99,10 +99,13 @@ class Demo:
         now = time.monotonic()
         delay = 8 if self.mode == "stale" else self.delay
         self.k["tick_mono_s"] = int(now) - delay
+        kiln = deepcopy(self.k)
+        if self.mode == "recording":
+            kiln["record"]["id"] = self.records[0]["id"]
         return {
             "eventtime": now,
             "status": {
-                "kiln": deepcopy(self.k),
+                "kiln": kiln,
                 "webhooks": {"state": "ready", "state_message": ""},
             },
         }
@@ -449,7 +452,10 @@ class Handler(BaseHTTPRequestHandler):
             if path.startswith("/kiln/records/"):
                 file = path.removeprefix("/kiln/records/")
                 if file == "index.json":
-                    data = json.dumps({"v": 1, "records": demo.records}).encode()
+                    records = demo.records
+                    if demo.mode == "closed":
+                        records = [dict(records[0], outcome="finished", peak=93.33), *records[1:]]
+                    data = json.dumps({"v": 1, "records": records}).encode()
                 else:
                     data = demo.files.get(file)
             elif path.startswith("/kiln/") and path.count("/") == 2:

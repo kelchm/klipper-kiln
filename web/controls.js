@@ -1,7 +1,20 @@
 import { celsius, delta, degrees, duration, fahrenheit, rate, schedule } from "./curve.js";
 import { unknown } from "./link.js";
 import { decimal } from "./programs.js";
-import { actions, bold, button, check, div, el, field, numeric, select, small, stack } from "./ui.js";
+import {
+  actions,
+  bold,
+  button,
+  check,
+  div,
+  el,
+  field,
+  numeric,
+  segmentDirection,
+  select,
+  small,
+  stack,
+} from "./ui.js";
 
 export function controls(link, report, goNow) {
   const dialog = document.querySelector("dialog");
@@ -149,7 +162,7 @@ export function controls(link, report, goNow) {
         summary.replaceChildren(
           bold(degrees(plan.peak) + " peak · " + duration(plan.total) + " to heat off"),
           small(
-            (n > 1 && p.segments[n - 2].target_c > step.target_c ? "Cool" : "Heat") +
+            segmentDirection(step, p.segments[n - 2]?.target_c) +
               " to " +
               degrees(step.target_c) +
               " · " +
