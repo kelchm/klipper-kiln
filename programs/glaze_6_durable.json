@@ -1,0 +1,35 @@
+{
+  "format": 1,
+  "id": "glaze_6_durable",
+  "rev": 1,
+  "name": "Durable",
+  "cone": "6",
+  "notes": "Cone 6 oxidation glaze. The peak is chosen to fully vitrify 240 and 240G White (rated cone 6, 1.5% absorption). Best for functional pottery that must be watertight and durable.\n\nPlainsman PLC6DS drop-and-soak, unchanged. The drop and hold heals pinholes and blisters.",
+  "cool_to_c": null,
+  "segments": [
+    {
+      "rate_c_per_h": 60.0,
+      "target_c": 121.11,
+      "hold_s": 3600,
+      "label": "Preheat"
+    },
+    {
+      "rate_c_per_h": 194.44,
+      "target_c": 1148.89,
+      "hold_s": 0,
+      "label": "Main climb"
+    },
+    {
+      "rate_c_per_h": 60.0,
+      "target_c": 1204.44,
+      "hold_s": 600,
+      "label": "Slow approach to cone 6"
+    },
+    {
+      "rate_c_per_h": 500.0,
+      "target_c": 1148.89,
+      "hold_s": 1800,
+      "label": "Drop and hold"
+    }
+  ]
+}

@@ -1,0 +1,41 @@
+{
+  "format": 1,
+  "id": "bisque_06",
+  "rev": 1,
+  "name": "Bisque",
+  "cone": "06",
+  "notes": "Default bisque for sculpture and hand-built work. Adapted from Plainsman BQ1000, with a slower climb through carbon burnout and quartz inversion (573 °C, 1063 °F) for thick walls and damp greenware.\n\nWorks with all four Standard clays (112 Brown, 240 and 240G White, 420 Sculpture) and prepares pieces for Kiwi underglaze and clear glaze.\n\n- Keep the vent partly open through carbon burnout (segments 1 to 4). A closed kiln means black coring, and bloating later.\n- With 112 Brown in the load, run the room ventilation all the time: it gives off manganese fumes.\n- The 6 h candling leaves a good margin, but walls over 1 inch or recently trimmed work may need a separate overnight candling first.",
+  "cool_to_c": null,
+  "segments": [
+    {
+      "rate_c_per_h": 33.33,
+      "target_c": 93.33,
+      "hold_s": 21600,
+      "label": "Candling"
+    },
+    {
+      "rate_c_per_h": 44.44,
+      "target_c": 315.56,
+      "hold_s": 0,
+      "label": "Organic carbon burnout"
+    },
+    {
+      "rate_c_per_h": 55.56,
+      "target_c": 593.33,
+      "hold_s": 0,
+      "label": "Quartz inversion"
+    },
+    {
+      "rate_c_per_h": 83.33,
+      "target_c": 926.67,
+      "hold_s": 0,
+      "label": "Carbon and sulfur burnout"
+    },
+    {
+      "rate_c_per_h": 60.0,
+      "target_c": 997.78,
+      "hold_s": 1800,
+      "label": "Slow approach to cone 06"
+    }
+  ]
+}
