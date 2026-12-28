@@ -120,6 +120,11 @@ let
     run("macro firing, module idle", ON, macro="firing", module=MODULE)
     run("macro idle, module stale", UNKNOWN, macro="idle", module=MODULE | {"tick_mono_s": 0})
     run("module idle, macro without outputs", UNKNOWN, macro="idle", module=MODULE, heater={}, coil={})
+
+    # A malformed object neither hides heat nor passes for an absent one.
+    run("contactor closed, module is text", ON, module="bad", coil={"value": 1.0})
+    run("macro firing, heater is text", ON, macro="firing", heater="bad")
+    run("macro idle, module is false", UNKNOWN, macro="idle", module=False)
   '';
 in
 runCommand "kiln-heat-check-test"

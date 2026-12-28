@@ -39,22 +39,27 @@ writeShellApplication {
 
     # Klippy answers {} for an object it doesn't have. Whichever of the macros
     # (_KILN_STATE) and the later Python module (kiln, see docs/contract.md) is
-    # there must prove heat off with every value it owes. Any sign of heat wins.
+    # there must prove heat off with every value it owes. Any sign of heat wins,
+    # even when another object is malformed; without one, a malformed object is
+    # never taken for an absent one.
     status=$(get '/printer/objects/query?gcode_macro%20_KILN_STATE&kiln&heater_generic%20kiln&output_pin%20contactor_coil') \
       || unknown "the kiln status query failed"
     verdict=$(jq -r '
       def num: type == "number" and (isnan or isinfinite | not);
       def heating: num and . != 0;
       def resting: IN("idle", "cooling", "complete", "fault");
+      def obj: if type == "object" then . else {} end;
+      def bad_shape: . != null and type != "object";
       .result.eventtime as $now
       | (.result.status // {}) as $s
-      | ($s["gcode_macro _KILN_STATE"] // {}) as $macro
-      | ($s.kiln // {}) as $module
       | [
-          $s["heater_generic kiln"].target,
-          $s["heater_generic kiln"].power,
-          $s["output_pin contactor_coil"].value
-        ] as $outputs
+          $s["gcode_macro _KILN_STATE"],
+          $s.kiln,
+          $s["heater_generic kiln"],
+          $s["output_pin contactor_coil"]
+        ] as $objects
+      | ($objects | map(obj)) as [$macro, $module, $heater, $coil]
+      | [$heater.target, $heater.power, $coil.value] as $outputs
       | (if $module.tick_mono_s | num and ($now | num) then $now - $module.tick_mono_s else null end) as $age
       | ([
           "macro=\($macro.state) target=\($outputs[0]) power=\($outputs[1]) contactor=\($outputs[2])",
@@ -66,6 +71,8 @@ writeShellApplication {
           or $module.contactor == true
           or ($module.duty | heating)
         then "on \($detail)"
+        elif any($objects[]; bad_shape)
+        then "unknown malformed object, \($detail)"
         elif ($now | num)
           and ($macro != {} or $module != {})
           and ($macro == {} or (($macro.state | resting) and all($outputs[]; . == 0)))
